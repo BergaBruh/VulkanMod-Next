@@ -11,7 +11,6 @@ import dev.engine_room.flywheel.api.task.Plan;
 import dev.engine_room.flywheel.api.visualization.VisualEmbedding;
 import dev.engine_room.flywheel.api.visualization.VisualizationContext;
 import dev.engine_room.flywheel.lib.task.RunnablePlan;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import net.minecraft.client.Camera;
 import net.minecraft.core.SectionPos;
@@ -27,16 +26,25 @@ import java.util.List;
 import java.util.Map;
 
 final class VulkanFlywheelEngine implements Engine, VisualizationContext, InstancerProvider {
-    private final LevelAccessor level;
     private final VulkanFlywheelDraws draws = new VulkanFlywheelDraws();
+    private final VulkanFlywheelOit oit = new VulkanFlywheelOit();
     private final InstancerGroup instancers = new InstancerGroup();
     private final List<VulkanEmbedding> embeddings = new ArrayList<>();
-    private final LongSet lightSections = new LongOpenHashSet();
+    private final VulkanFlywheelLightCache lightCache;
     private final FlywheelFallbackController fallback = new FlywheelFallbackController();
     private Vec3i renderOrigin = Vec3i.ZERO;
+    private boolean loggedRender;
+    private boolean loggedInstancer;
+    private boolean loggedFailure;
+    private static final boolean DEBUG_FAIL_RENDER =
+            Boolean.getBoolean("vulkanmod.compat.sable.flywheel.debug.fail.render");
+    private static final int DEBUG_FAIL_RENDER_AFTER =
+            Integer.getInteger("vulkanmod.compat.sable.flywheel.debug.fail.render.after", 0);
+    private int syntheticFrames;
+    private boolean failedSyntheticPass;
 
     VulkanFlywheelEngine(LevelAccessor level) {
-        this.level = level;
+        this.lightCache = new VulkanFlywheelLightCache(new VulkanFlywheelLightData(level));
     }
 
     @Override
@@ -66,43 +74,133 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
 
     @Override
     public void lightSections(LongSet sections) {
-        lightSections.clear();
-        lightSections.addAll(sections);
+        lightCache.sections(sections);
     }
 
     @Override
     public void onLightUpdate(SectionPos sectionPos, LightLayer lightLayer) {
-        lightSections.add(sectionPos.asLong());
+        lightCache.onLightUpdate(sectionPos.asLong());
     }
 
     @Override
     public void render(RenderContext context) {
-        if (fallback.applyAtFrameBoundary()) {
+        if (!loggedRender) {
+            loggedRender = true;
+            net.vulkanmod.Initializer.LOGGER.info("Flywheel diagnostic: render callback, canDraw={}", draws.canDraw());
+        }
+        if (!FlywheelFallbackController.shouldRender(fallback)) {
+            // Sticky: a demoted engine publishes nothing for the rest of its life. Our own draws stop, and the block
+            // entity bridge (client tick) puts the vanilla renderers back for every section this backend had dropped
+            // them from, so the world returns to vanilla rendering instead of losing those blocks.
             return;
         }
         if (!draws.canDraw()) return;
-        instancers.draw(draws, context, renderOrigin, new org.joml.Matrix4f(), new org.joml.Matrix3f());
-        synchronized (embeddings) {
-            for (var embedding : embeddings) {
-                synchronized (embedding.data) {
-                    embedding.instancers.draw(draws, context, renderOrigin, embedding.data.pose(), embedding.data.normal());
+        try {
+            // Inside the guard on purpose: the light snapshot and its storage buffers can fail too, and an
+            // exception here used to escape straight into Flywheel's render loop.
+            draws.beginLight(lightCache.snapshot());
+            // ponytail: synthetic failure hook, proves the demotion + automatic backend reselection path;
+            // remove when a real failure is reproducible.
+            if (DEBUG_FAIL_RENDER && !failedSyntheticPass && syntheticFrames++ >= DEBUG_FAIL_RENDER_AFTER) {
+                failedSyntheticPass = true;
+                throw new IllegalStateException("Flywheel synthetic render failure (-Dvulkanmod.compat.sable.flywheel.debug.fail.render)");
+            }
+            boolean geometryFailed = false;
+            try {
+                instancers.draw(draws, context, renderOrigin, new org.joml.Matrix4f(), new org.joml.Matrix3f(), false);
+                synchronized (embeddings) {
+                    for (var embedding : embeddings) {
+                        synchronized (embedding.data) {
+                            embedding.instancers.draw(draws, context, renderOrigin, embedding.data.pose(), embedding.data.normal(), true);
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                demote("Flywheel Vulkan render pass failed", e);
+                geometryFailed = true;
+            }
+            // The OIT resolve is our own machinery, not the backend: if it breaks, only the OIT passes are
+            // disabled and the deferred translucent meshes are alpha-blended in this very frame, so nothing
+            // disappears and the backend keeps running.
+            if (!geometryFailed) {
+                try {
+                    if (!oit.render(draws, context)) {
+                        // Real fallback instead of a silent drop: alpha-blend the deferred translucent meshes.
+                        draws.drawDeferredAlpha();
+                    }
+                } catch (RuntimeException e) {
+                    oit.disable(draws, "Flywheel OIT resolve pass failed", e);
+                    draws.drawDeferredAlpha();
                 }
             }
+        } catch (RuntimeException e) {
+            // Safety net: anything the inner handlers did not classify still must not escape into Flywheel's
+            // render loop and crash the client. Demote, keep the frame teardown, and let the queued resource
+            // reload switch Flywheel back to its own backend.
+            demote("Flywheel Vulkan render pass failed", e);
+        } finally {
+            draws.endFrame();
+            draws.endLight();
         }
     }
 
     @Override
     public void renderCrumbling(RenderContext context, List<CrumblingBlock> crumblingBlocks) {
+        if (crumblingBlocks.isEmpty() || !FlywheelFallbackController.shouldRender(fallback)
+                || !draws.canDraw()) {
+            return;
+        }
+        try {
+            draws.beginLight(lightCache.snapshot());
+            draws.drawCrumbling(context, crumblingBlocks, renderOrigin);
+        } catch (RuntimeException e) {
+            demote("Flywheel Vulkan crumbling pass failed", e);
+        } finally {
+            draws.endFrame();
+            draws.endLight();
+        }
+    }
+
+    /**
+     * Stops this engine from issuing more Vulkan work and keeps our backend out of the next backend
+     * selection, so a broken render pass degrades into Flywheel's own backend instead of a crash loop.
+     *
+     * <p>Honest about what happens next: this engine stays silent until Flywheel picks a backend again, which
+     * only happens on a resource reload, a world change or a relaunch — hence the queued client resource reload,
+     * because that is the only point where Flywheel re-runs backend selection. Without it the pseudo blocks this
+     * engine was drawing would stay invisible until the player reloaded by hand. Nothing here fabricates GL
+     * capabilities or hides the failure.
+     */
+    private void demote(String message, RuntimeException e) {
+        if (loggedFailure) return;
+        loggedFailure = true;
+        net.vulkanmod.Initializer.LOGGER.error(message + "; demoting the Vulkan Flywheel backend and reloading"
+                + " client resources so Flywheel reselects its own backend. If anything still looks wrong, use"
+                + " /flywheel backend off (or /flywheel backend DEFAULT for Flywheel's default backend) to switch"
+                + " backends in place", e);
+        fallback.requestDemotion(message);
+        FlywheelFallbackController.demoteGlobally(message);
+        fallback.applyAtFrameBoundary();
+        // Sections where this backend had already dropped the vanilla block entity renderer must be rebuilt, or those
+        // blocks stay hidden until the player reloads by hand. reset() queues the rebuilds for every confirmed block
+        // entity; the client tick (FlywheelBlockEntityBridge.tick()) delivers them here even though this engine stops
+        // drawing, and requests belonging to a world that is gone are dropped instead of replayed into the next one.
+        FlywheelBlockEntityBridge.reset();
+        // No draws.endFrame() here: the caller's finally block runs the teardown exactly once, and doing it twice
+        // would double-free the deferred instance buffers.
     }
 
     @Override
     public void delete() {
+        // This engine's visuals disappear with it: hand the confirmed block entities back to the vanilla renderer.
+        FlywheelBlockEntityBridge.reset();
+        oit.close();
         instancers.close();
         draws.close();
         synchronized (embeddings) {
             List.copyOf(embeddings).forEach(VulkanEmbedding::delete);
         }
-        lightSections.clear();
+        lightCache.sections(java.util.Set.of());
     }
 
     @Override
@@ -121,6 +219,10 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
 
     @Override
     public <I extends Instance> Instancer<I> instancer(InstanceType<I> type, Model model, int bias) {
+        if (!loggedInstancer) {
+            loggedInstancer = true;
+            net.vulkanmod.Initializer.LOGGER.info("Flywheel diagnostic: first instancer, meshes={}", model.meshes().size());
+        }
         return instancers.instancer(type, model, bias);
     }
 
@@ -149,9 +251,9 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
                     models.values().forEach(VulkanInstancer::writeDirtyInstances)));
         }
 
-        synchronized void draw(VulkanFlywheelDraws draws, RenderContext context, Vec3i origin, Matrix4fc pose, Matrix3fc normal) {
+        synchronized void draw(VulkanFlywheelDraws draws, RenderContext context, Vec3i origin, Matrix4fc pose, Matrix3fc normal, boolean embedded) {
             batches.values().forEach(types -> types.forEach((type, models) -> models.forEach((model, instancer) ->
-                    draws.draw(context, origin, pose, normal, type, model, instancer.packedSnapshot()))));
+                    draws.draw(context, origin, pose, normal, type, model, instancer, embedded))));
         }
 
         synchronized void close() {

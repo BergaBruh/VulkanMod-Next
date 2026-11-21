@@ -12,6 +12,9 @@ layout(std140, set = 0, binding = 0) uniform VulkanFlywheelFrame {
     vec4 _flw_light1Direction;
     mat4 _vkm_embeddingPose;
     mat3 _vkm_embeddingNormal;
+    ivec3 flw_renderOrigin;
+    // Final projection z/w rows: z_ndc = (x*z_eye + y) / (z*z_eye + w).
+    vec4 _vkm_depthZW;
 };
 
 #define flw_cameraPos (_flw_cameraPos.xyz)

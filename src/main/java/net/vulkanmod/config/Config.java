@@ -31,6 +31,12 @@ public class Config {
 
     public boolean indirectDraw = true;
 
+    /**
+     * Lets Flywheel run on this Vulkan backend instead of its own. On by default; a broken render pass demotes
+     * the backend and hands Flywheel back to its own selection, so this is a preference rather than a risk gate.
+     */
+    public boolean flywheelBackend = true;
+
     public boolean uniqueOpaqueLayer = true;
     public boolean entityCulling = true;
     public boolean blockEntityCulling = true;

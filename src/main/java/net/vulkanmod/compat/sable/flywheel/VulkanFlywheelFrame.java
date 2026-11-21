@@ -1,5 +1,6 @@
 package net.vulkanmod.compat.sable.flywheel;
 
+import net.minecraft.core.Vec3i;
 import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -8,11 +9,11 @@ import org.joml.Vector3fc;
 import java.nio.ByteBuffer;
 
 final class VulkanFlywheelFrame {
-    static final int SIZE = 272;
+    static final int SIZE = 304;
 
     static void write(ByteBuffer dst, Matrix4fc viewProjection, Vector3fc camera, float ticks, int fogShape,
                       int material, float[] fogColor, float fogStart, float fogEnd, boolean constantAmbient,
-                      Vector3fc light0, Vector3fc light1, Matrix4fc pose, Matrix3fc normal) {
+                      Vector3fc light0, Vector3fc light1, Matrix4fc pose, Matrix3fc normal, Vec3i origin) {
         // Convert the OpenGL clip-space Z from RenderContext exactly once. The viewport handles Y.
         new Matrix4f(viewProjection)
                 .m02((viewProjection.m02() + viewProjection.m03()) * 0.5f)
@@ -31,6 +32,25 @@ final class VulkanFlywheelFrame {
             for (int row = 0; row < 3; row++) dst.putFloat(224 + col * 16 + row * 4, normal.get(col, row));
             dst.putFloat(236 + col * 16, 0);
         }
+        dst.putInt(272, origin.getX()).putInt(276, origin.getY()).putInt(280, origin.getZ()).putInt(284, 0);
+    }
+
+    /**
+     * Writes the depth contract {@code z_ndc = (a * z_eye + b) / (c * z_eye + d)} used by the OIT depth maths.
+     * <p>
+     * It must come from the camera-relative projection (Flywheel's {@code RenderContext#projection()}): that is
+     * the matrix whose z/w rows define {@code gl_FragCoord.z}, with view-space eye depth as its input. The matrix
+     * the instancing draws rasterise with ({@code viewProjection * translate(-camera)}) produces the same clip
+     * position, but its z/w rows live in world space, so inverting it yields the world coordinate instead of the
+     * camera distance — off by the camera offset, which pushes every OIT layer into the wrong wavelet bin.
+     * {@code viewProjection()} is not usable either: its z/w rows carry the camera rotation, so a one dimensional
+     * depth formula stops being exact.
+     */
+    static void writeDepthZW(ByteBuffer dst, Matrix4fc projection) {
+        dst.putFloat(288, (projection.m22() + projection.m23()) * 0.5f)
+                .putFloat(292, (projection.m32() + projection.m33()) * 0.5f)
+                .putFloat(296, projection.m23())
+                .putFloat(300, projection.m33());
     }
 
     private static void vec3(ByteBuffer dst, int offset, Vector3fc vec) {

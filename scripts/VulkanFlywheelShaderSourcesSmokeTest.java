@@ -100,10 +100,25 @@ public final class VulkanFlywheelShaderSourcesSmokeTest {
                 }
                 for (var hooks : List.of(List.of("default", "linear", "one_tenth"),
                         List.of("default", "none", "off"), List.of("lines", "linear_fade", "half"))) {
-                    String glsl = assembler.fragment(ResourceLocation.parse("flywheel:material/" + hooks.get(0) + ".frag"),
-                            ResourceLocation.parse("flywheel:fog/" + hooks.get(1) + ".glsl"),
-                            ResourceLocation.parse("flywheel:cutout/" + hooks.get(2) + ".glsl"));
-                    compile(compiler, options, glsl, shaderc_glsl_fragment_shader, String.join("-", hooks) + ".frag");
+                    for (String light : List.of("flat", "smooth", "smooth_when_embedded")) {
+                        for (boolean embedded : List.of(false, true)) {
+                            for (int smoothness = 0; smoothness <= 2; smoothness++) {
+                                String glsl = assembler.fragment(ResourceLocation.parse("flywheel:material/" + hooks.get(0) + ".frag"),
+                                        ResourceLocation.parse("flywheel:fog/" + hooks.get(1) + ".glsl"),
+                                        ResourceLocation.parse("flywheel:cutout/" + hooks.get(2) + ".glsl"),
+                                        ResourceLocation.parse("flywheel:light/" + light + ".glsl"), embedded, smoothness);
+                                if (!glsl.contains("layout(std430, set = 0, binding = 5)")
+                                        || !glsl.contains("layout(std430, set = 0, binding = 6)")
+                                        || !glsl.contains("ivec3 flw_renderOrigin;")
+                                        || glsl.indexOf("    flw_materialFragment();") > glsl.indexOf("    flw_shaderLight();")
+                                        || glsl.contains("#define FLW_EMBEDDED\n") != embedded) {
+                                    throw new AssertionError("Incorrect world light wiring");
+                                }
+                                compile(compiler, options, glsl, shaderc_glsl_fragment_shader,
+                                        String.join("-", hooks) + "-" + light + "-" + embedded + "-" + smoothness + ".frag");
+                            }
+                        }
+                    }
                 }
             } finally {
                 shaderc_compile_options_release(options);

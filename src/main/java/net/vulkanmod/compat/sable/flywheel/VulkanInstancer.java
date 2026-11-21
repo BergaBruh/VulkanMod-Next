@@ -74,6 +74,14 @@ final class VulkanInstancer<I extends Instance> implements Instancer<I>, AutoClo
         }
     }
 
+    /** Run the upload while borrowed native storage remains protected from repacking and close. */
+    <T> T withPackedSnapshot(java.util.function.Function<PackedSnapshot, T> upload) {
+        synchronized (LOCK) {
+            packVisible();
+            return upload.apply(new PackedSnapshot(packedBytes(), visibleCount, stride));
+        }
+    }
+
     /** Borrowed native storage; copy/upload before this instancer packs again or closes. */
     PackedSnapshot packedSnapshot() {
         synchronized (LOCK) {
@@ -100,6 +108,18 @@ final class VulkanInstancer<I extends Instance> implements Instancer<I>, AutoClo
 
     Model model() {
         return model;
+    }
+
+    InstanceType<I> type() {
+        return type;
+    }
+
+    int recordBytes() {
+        return recordBytes;
+    }
+
+    int stride() {
+        return stride;
     }
 
     ByteBuffer shadowStorage() {
@@ -164,13 +184,19 @@ final class VulkanInstancer<I extends Instance> implements Instancer<I>, AutoClo
     record PackedSnapshot(ByteBuffer bytes, int count, int stride) {
     }
 
-    private static final class Handle implements InstanceHandle {
+    static final class Handle implements InstanceHandle {
         private VulkanInstancer<?> owner;
         private boolean changed = true;
         private boolean visible = true;
 
         private Handle(VulkanInstancer<?> owner) {
             this.owner = owner;
+        }
+
+        VulkanInstancer<?> instancer() {
+            synchronized (LOCK) {
+                return owner;
+            }
         }
 
         @Override

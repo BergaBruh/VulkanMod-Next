@@ -9,10 +9,16 @@ layout(location = 3) flat in ivec2 flw_vertexOverlay;
 layout(location = 4) in vec2 flw_vertexLight;
 layout(location = 5) in vec3 flw_vertexNormal;
 layout(location = 6) in float flw_distance;
+#ifdef _FLW_CRUMBLING
+layout(location = 7) in vec2 flw_vertexCrumblingTexCoord;
+#endif
 
 layout(set = 0, binding = 2) uniform sampler2D flw_diffuseTex;
 layout(set = 0, binding = 3) uniform sampler2D flw_overlayTex;
 layout(set = 0, binding = 4) uniform sampler2D flw_lightTex;
+#ifdef _FLW_CRUMBLING
+layout(set = 0, binding = 12) uniform sampler2D flw_crumblingTex;
+#endif
 
 FlwMaterial flw_material;
 vec4 flw_sampleColor;

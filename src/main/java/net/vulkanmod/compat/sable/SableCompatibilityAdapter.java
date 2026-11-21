@@ -78,8 +78,11 @@ public final class SableCompatibilityAdapter implements CompatAdapter {
             if (!(instance instanceof Boolean registered) || !registered) {
                 return false;
             }
-            Object registeredBackend = backend.getField("ID").get(null);
-            return registeredBackend != null && Boolean.getBoolean("vulkanmod.compat.sable.flywheel.experimental");
+            // Ask the backend itself instead of re-deriving its decision here: available() folds in the registry
+            // state, the demotion flag and VulkanFlywheelBackendProbe (config entry plus system-property override),
+            // so the advertised capability can not drift away from what the engine will actually do.
+            Object supported = backend.getMethod("available").invoke(null);
+            return supported instanceof Boolean value && value;
         } catch (Throwable ignored) {
             return false;
         }

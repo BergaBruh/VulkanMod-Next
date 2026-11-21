@@ -9,6 +9,9 @@ layout(location = 3) flat out ivec2 flw_vertexOverlay;
 layout(location = 4) out vec2 flw_vertexLight;
 layout(location = 5) out vec3 flw_vertexNormal;
 layout(location = 6) out float flw_distance;
+#ifdef _FLW_CRUMBLING
+layout(location = 7) out vec2 flw_vertexCrumblingTexCoord;
+#endif
 
 FlwMaterial flw_material;
 uint flw_vertexId;

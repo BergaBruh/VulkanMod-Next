@@ -17,6 +17,7 @@ import net.neoforged.neoforge.client.ChunkRenderTypeSet;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.compat.sable.aeronautics.AeronauticsWorldLayers;
+import net.vulkanmod.compat.sable.flywheel.FlywheelBlockEntityBridge;
 import net.vulkanmod.render.chunk.RenderSection;
 import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.render.chunk.build.BlockRenderer;
@@ -289,6 +290,7 @@ public class BuildTask extends ChunkTask {
     }
 
     private <E extends BlockEntity> void handleBlockEntity(CompileResult compileResult, E blockEntity) {
+        if (FlywheelBlockEntityBridge.tryAdd(blockEntity)) return;
         BlockEntityRenderer<E> blockEntityRenderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(blockEntity);
         if (blockEntityRenderer != null) {
             compileResult.blockEntities.add(blockEntity);

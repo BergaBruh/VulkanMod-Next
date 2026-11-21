@@ -44,6 +44,21 @@ public final class VulkanFlywheelBackend implements Backend {
 
     @Override
     public boolean isSupported() {
-        return registered && baselineReady && VulkanFlywheelBackendProbe.probe();
+        return !FlywheelFallbackController.globallyDemoted() && registered && baselineReady
+                && VulkanFlywheelBackendProbe.probe();
+    }
+
+    /** Test seam: the registered backend instance without going through the Flywheel registry. */
+    static VulkanFlywheelBackend instance() {
+        return INSTANCE;
+    }
+
+    /**
+     * The single source of truth for "would this backend be used right now": registry state, demotion and the
+     * config/property decision all fold together in {@link #isSupported()}. Exposed so other compat layers can
+     * advertise exactly this instead of re-deriving it from a system property.
+     */
+    public static boolean available() {
+        return INSTANCE.isSupported();
     }
 }

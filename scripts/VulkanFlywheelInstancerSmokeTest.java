@@ -29,7 +29,7 @@ public final class VulkanFlywheelInstancerSmokeTest {
             b.value = 22;
             c.value = 33;
             var handle = b.handle();
-            check(source.packedSnapshot(), 11, 22, 33);
+            source.withPackedSnapshot(snapshot -> { check(snapshot, 11, 22, 33); return null; });
             assert source.writeDirtyInstances().equals(new DirtyRangeTracker.Range(0, 24));
             assert source.writeDirtyInstances() == null;
             b.setVisible(false);
@@ -68,6 +68,35 @@ public final class VulkanFlywheelInstancerSmokeTest {
             check(source.packedSnapshot(), 33);
             source.close();
             assert !c.handle().isVisible();
+        }
+        checkSnapshotLock(type);
+    }
+
+    private static void checkSnapshotLock(InstanceType<TestInstance> type) {
+        var instancer = new VulkanInstancer<>(type, null);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var closed = new java.util.concurrent.CountDownLatch(1);
+        Thread closer = new Thread(() -> {
+            started.countDown();
+            instancer.close();
+            closed.countDown();
+        });
+        try {
+            instancer.withPackedSnapshot(snapshot -> {
+                closer.start();
+                try {
+                    assert started.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    assert !closed.await(100, java.util.concurrent.TimeUnit.MILLISECONDS) : "snapshot was not protected";
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return null;
+            });
+            assert closed.await(5, java.util.concurrent.TimeUnit.SECONDS) : "lock was not released";
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        } finally {
+            instancer.close();
         }
     }
 
