@@ -111,7 +111,9 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
                 synchronized (embeddings) {
                     for (var embedding : embeddings) {
                         synchronized (embedding.data) {
-                            embedding.instancers.draw(draws, context, renderOrigin, embedding.data.pose(), embedding.data.normal(), true);
+                            embedding.instancers.draw(draws, context, renderOrigin, embedding.data.pose(),
+                                    embedding.data.normal(), embedding.data.lightingTransform(),
+                                    embedding.data.lightingSceneId(), embedding.data.skyLightScale(), true);
                         }
                     }
                 }
@@ -252,8 +254,15 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
         }
 
         synchronized void draw(VulkanFlywheelDraws draws, RenderContext context, Vec3i origin, Matrix4fc pose, Matrix3fc normal, boolean embedded) {
+            draw(draws, context, origin, pose, normal, pose, 0, 1.0f, embedded);
+        }
+
+        synchronized void draw(VulkanFlywheelDraws draws, RenderContext context, Vec3i origin, Matrix4fc pose,
+                               Matrix3fc normal, Matrix4fc lightingMatrix, int lightingSceneId, float skyLightScale,
+                               boolean embedded) {
             batches.values().forEach(types -> types.forEach((type, models) -> models.forEach((model, instancer) ->
-                    draws.draw(context, origin, pose, normal, type, model, instancer, embedded))));
+                    draws.draw(context, origin, pose, normal, lightingMatrix, lightingSceneId, skyLightScale,
+                            type, model, instancer, embedded))));
         }
 
         synchronized void close() {

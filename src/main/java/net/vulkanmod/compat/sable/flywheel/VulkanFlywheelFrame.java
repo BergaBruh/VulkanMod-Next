@@ -9,7 +9,7 @@ import org.joml.Vector3fc;
 import java.nio.ByteBuffer;
 
 final class VulkanFlywheelFrame {
-    static final int SIZE = 304;
+    static final int SIZE = 384;
 
     static void write(ByteBuffer dst, Matrix4fc viewProjection, Vector3fc camera, float ticks, int fogShape,
                       int material, float[] fogColor, float fogStart, float fogEnd, boolean constantAmbient,
@@ -33,6 +33,15 @@ final class VulkanFlywheelFrame {
             dst.putFloat(236 + col * 16, 0);
         }
         dst.putInt(272, origin.getX()).putInt(276, origin.getY()).putInt(280, origin.getZ()).putInt(284, 0);
+        writeLighting(dst, pose, 0, 1.0f);
+    }
+
+    static void writeLighting(ByteBuffer dst, Matrix4fc lightingSceneMatrix, int lightingSceneId, float skyLightScale) {
+        lightingSceneMatrix.get(304, dst);
+        dst.putInt(368, lightingSceneId)
+                .putFloat(372, skyLightScale)
+                .putInt(376, 0)
+                .putInt(380, 0);
     }
 
     /**

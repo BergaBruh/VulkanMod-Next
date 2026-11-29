@@ -73,13 +73,14 @@ record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMod
         if ((mode == OitMode.COEFFICIENTS) != (group >= 0) || group >= VulkanFlywheelOit.COEFFICIENT_TARGETS) {
             throw new IllegalArgumentException("OIT coefficient group does not match the pass mode");
         }
-        String defines = crumbling ? "#define _FLW_CRUMBLING" : "";
+        String defines = crumbling ? "#define _FLW_CRUMBLING\n" : "";
+        String vertexDefines = (embedded ? "#define FLW_EMBEDDED\n" : "") + defines;
         String fragmentDefines = mode.defines(group) + defines;
         if (mode.isOit() && FORCED_ALPHA) {
             fragmentDefines = "#define _VKM_OIT_FORCE_ALPHA 0.5\n" + fragmentDefines;
         }
         String vertex = sources.vertex(type, material.shaders().vertexSource(), shader("api.vert"),
-                shader("inputs.vert"), shader("main.vert"), defines, 0, 1);
+                shader("inputs.vert"), shader("main.vert"), vertexDefines, 0, 1);
         String fragment = sources.fragment(material.shaders().fragmentSource(), material.fog().source(),
                 material.cutout().source(), material.light().source(), embedded, 2, fragmentDefines);
         var frame = new ManualUBO(0, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, VulkanFlywheelFrame.SIZE / 4);
