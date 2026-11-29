@@ -160,7 +160,7 @@
   "vulkanmod.diagnostics.benchmark.duration_frames": "Duration and frames",
   "vulkanmod.diagnostics.benchmark.duration_frames.value": "%s seconds, %s frames",
 
-  "vulkanmod.diagnostics.system.vulkanmod": "VulkanMod Reforged",
+  "vulkanmod.diagnostics.system.vulkanmod": "VulkanMod Next",
   "vulkanmod.diagnostics.system.minecraft": "Minecraft",
   "vulkanmod.diagnostics.system.neoforge": "NeoForge",
   "vulkanmod.diagnostics.system.gpu": "Graphics card",

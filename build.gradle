@@ -4,7 +4,9 @@ plugins {
     id 'net.neoforged.moddev' version '2.0.141'
 }
 
-version = project.mod_version
+def buildUnixTime = project.findProperty('build_unixtime') ?: (System.currentTimeMillis().intdiv(1000)).toString()
+def resolvedModVersion = project.findProperty('mod_version') ?: "${project.mod_version_base}-${project.mod_version_channel}-${buildUnixTime}"
+version = resolvedModVersion
 group = project.maven_group
 
 base {

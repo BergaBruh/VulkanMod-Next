@@ -1,4 +1,4 @@
-# VulkanMod Reforged 0.3.5-ALPHA
+# VulkanMod Next 0.4.0-alpha
 -# Minecraft 1.21.1 | NeoForge
 
 This update restores Essential's interface and previews, fixes upside-down loading backgrounds, and addresses several mod compatibility crashes.

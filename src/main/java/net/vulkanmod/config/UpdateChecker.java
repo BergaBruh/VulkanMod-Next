@@ -8,11 +8,12 @@ import org.apache.maven.artifact.versioning.ComparableVersion;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 
 public abstract class UpdateChecker {
-    public static final String RELEASES_URL = "https://github.com/TrulyRin/VulkanMod-Reforged/releases";
-    private static final String LATEST_RELEASE_API = "https://api.github.com/repos/TrulyRin/VulkanMod-Reforged/releases/latest";
+    public static final String RELEASES_URL = "https://github.com/BergaBruh/VulkanMod-Next/releases";
+    private static final String LATEST_RELEASE_API = "https://api.github.com/repos/BergaBruh/VulkanMod-Next/releases/latest";
 
     private static boolean updateAvailable = false;
 
@@ -20,7 +21,8 @@ public abstract class UpdateChecker {
         CompletableFuture.runAsync(() -> {
             try {
                 String current = Initializer.getVersion();
-                if (current.contains("dev") || current.contains("ALPHA") || current.contains("BETA")) {
+                String normalized = current.toLowerCase(Locale.ROOT);
+                if (normalized.contains("dev") || normalized.contains("alpha") || normalized.contains("beta")) {
                     Initializer.LOGGER.info("Pre-release version, skipping update check.");
                     return;
                 }
