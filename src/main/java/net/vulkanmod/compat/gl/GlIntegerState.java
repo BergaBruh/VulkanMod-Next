@@ -91,7 +91,7 @@ public final class GlIntegerState {
                     ? GL11.GL_CW : GL11.GL_CCW;
             case GL11.GL_POLYGON_MODE -> GL11.GL_FILL;
             case GL30.GL_MAJOR_VERSION -> 3;
-            case GL30.GL_MINOR_VERSION -> 2;
+            case GL30.GL_MINOR_VERSION -> 3;
             case GL11.GL_MAX_TEXTURE_SIZE, GL32.GL_MAX_CUBE_MAP_TEXTURE_SIZE,
                     GL32.GL_MAX_RENDERBUFFER_SIZE -> VRenderSystem.maxSupportedTextureSize();
 

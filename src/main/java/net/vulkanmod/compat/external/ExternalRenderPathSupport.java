@@ -1,5 +1,8 @@
 package net.vulkanmod.compat.external;
 
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
+
 import java.util.Locale;
 
 public final class ExternalRenderPathSupport {
@@ -60,7 +63,7 @@ public final class ExternalRenderPathSupport {
     }
 
     public static boolean shouldCreateLodPipeline() {
-        return MODE == Mode.EXPERIMENTAL;
+        return MODE == Mode.EXPERIMENTAL && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN);
     }
 
     public static boolean shouldCreateExternalLodPipeline() {

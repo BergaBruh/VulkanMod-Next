@@ -20,5 +20,6 @@ public class MainTargetMixin extends RenderTarget {
         this.viewHeight = height;
         this.width = width;
         this.height = height;
+        this.frameBufferId = 0;
     }
 }

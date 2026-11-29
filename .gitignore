@@ -37,3 +37,5 @@ hs_err_pid*
 .agent-teams/
 .lwjgl/
 libs/
+.gradle-verify/
+HANDOFF-VOXY-DH.txt

@@ -1,9 +1,12 @@
 package net.vulkanmod.compat;
 
 import net.vulkanmod.compat.diagnostics.CompatDiagnosticsService;
+import net.vulkanmod.compat.dh.DistantHorizonsCompatibilityAdapter;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.compat.diagnostics.CompatDiagnosticsSnapshot;
 import net.vulkanmod.compat.path.RenderPath;
 import net.vulkanmod.compat.path.RenderPathOwnership;
+import net.vulkanmod.compat.voxy.VoxyCompatibilityAdapter;
 import net.vulkanmod.diagnostics.benchmark.BenchmarkFingerprint;
 import net.vulkanmod.diagnostics.benchmark.BenchmarkResult;
 import org.apache.logging.log4j.LogManager;
@@ -76,6 +79,11 @@ public final class CompatReport {
                     .append(" | active=").append(path.active())
                     .append('\n');
         }
+
+        report.append("LOD bridge armed (unverified): Voxy=").append(VoxyCompatibilityAdapter.active())
+                .append(" | DH=").append(DistantHorizonsCompatibilityAdapter.active())
+                .append(" | LOD draws: ").append(ExternalTerrainRenderBridge.submittedDraws())
+                .append(" | last LOD outcome: ").append(ExternalTerrainRenderBridge.lastDrawOutcome()).append('\n');
 
         report.append("\n--- Session Warnings and Fallbacks ---\n");
         if (snapshot.sessionIssues().isEmpty()) {

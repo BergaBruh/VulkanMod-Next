@@ -1,6 +1,8 @@
 package net.vulkanmod.compat;
 
+import net.vulkanmod.compat.dh.DistantHorizonsCompatibilityAdapter;
 import net.vulkanmod.compat.sable.SableCompatibilityAdapter;
+import net.vulkanmod.compat.voxy.VoxyCompatibilityAdapter;
 
 public final class CompatBootstrap {
     private static boolean initialized;
@@ -20,6 +22,8 @@ public final class CompatBootstrap {
         }
 
         CompatAdapterRegistry.register(new SableCompatibilityAdapter());
+        CompatAdapterRegistry.register(new VoxyCompatibilityAdapter());
+        CompatAdapterRegistry.register(new DistantHorizonsCompatibilityAdapter());
         registerRenderPathClaims("/assets/vulkanmod/compat/hud_path_claim_mod_ids.txt");
     }
 

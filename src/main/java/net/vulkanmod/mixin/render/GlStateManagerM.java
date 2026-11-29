@@ -110,7 +110,7 @@ public class GlStateManagerM {
     @Overwrite(remap = false)
     public static String _getString(int name) {
         return switch (name) {
-            case GL11.GL_VERSION -> "3.2.0 VulkanMod Compatibility";
+            case GL11.GL_VERSION -> "3.3.0 VulkanMod Compatibility";
             case GL11.GL_VENDOR -> "VulkanMod";
             case GL11.GL_RENDERER -> "VulkanMod Vulkan Renderer";
             case GL11.GL_EXTENSIONS -> "";
