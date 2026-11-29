@@ -77,7 +77,7 @@ public final class ExternalRenderPathSupport {
 
         public static Mode fromProperty(String value) {
             if (value == null || value.isBlank()) {
-                return OFF;
+                return EXPERIMENTAL;
             }
 
             return switch (value.trim().toLowerCase(Locale.ROOT)) {

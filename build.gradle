@@ -47,7 +47,7 @@ neoForge {
             systemProperty 'fml.earlydisplay', 'true'
             systemProperty 'org.lwjgl.util.Debug', 'false'
             systemProperty 'org.lwjgl.util.DebugAllocator', 'false'
-            systemProperty 'vulkanmod.compat.externalLod', System.getProperty('vulkanmod.compat.externalLod', 'off')
+            systemProperty 'vulkanmod.compat.externalLod', System.getProperty('vulkanmod.compat.externalLod', 'experimental')
             systemProperty 'vulkanmod.compat.externalLod.draw', System.getProperty('vulkanmod.compat.externalLod.draw', 'true')
             systemProperty 'vulkanmod.compat.externalLod.debugDraw', System.getProperty('vulkanmod.compat.externalLod.debugDraw', 'false')
             jvmArguments.add('-ea')

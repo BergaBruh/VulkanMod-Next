@@ -1,4 +1,6 @@
+import net.vulkanmod.compat.dh.DistantHorizonsCompatibilityAdapter;
 import net.vulkanmod.compat.dh.DistantHorizonsVersionSupport;
+import net.vulkanmod.compat.external.ExternalRenderPathSupport;
 import net.vulkanmod.compat.external.LodRenderContract;
 import net.vulkanmod.compat.voxy.VoxyVersionSupport;
 
@@ -17,6 +19,27 @@ public final class DistantHorizonsCompatibilitySmokeTest {
         check(LodRenderContract.supportedMode(LodRenderContract.TRIANGLES), "shared draw contract preserved");
         check(LodRenderContract.supportedIndexType(LodRenderContract.UNSIGNED_INT), "shared index contract preserved");
         check(!VoxyVersionSupport.supported("3.3.3-1.21.1"), "DH versions stay out of Voxy whitelist");
+        check(ExternalRenderPathSupport.Mode.fromProperty(null) == ExternalRenderPathSupport.Mode.EXPERIMENTAL,
+                "external LOD bridge defaults to EXPERIMENTAL");
+        check(ExternalRenderPathSupport.Mode.fromProperty("   ") == ExternalRenderPathSupport.Mode.EXPERIMENTAL,
+                "blank external LOD mode defaults to EXPERIMENTAL");
+        check(ExternalRenderPathSupport.Mode.fromProperty("off") == ExternalRenderPathSupport.Mode.OFF,
+                "external LOD bridge can be opted out with off");
+        check(ExternalRenderPathSupport.Mode.fromProperty("safe") == ExternalRenderPathSupport.Mode.SAFE,
+                "external LOD bridge supports safe mode");
+        String previous = System.getProperty(DistantHorizonsCompatibilityAdapter.ENABLE_PROPERTY);
+        try {
+            System.clearProperty(DistantHorizonsCompatibilityAdapter.ENABLE_PROPERTY);
+            check(DistantHorizonsCompatibilityAdapter.enabled(), "DH adapter enabled by default");
+            System.setProperty(DistantHorizonsCompatibilityAdapter.ENABLE_PROPERTY, "false");
+            check(!DistantHorizonsCompatibilityAdapter.enabled(), "DH adapter can be disabled via property");
+        } finally {
+            if (previous == null) {
+                System.clearProperty(DistantHorizonsCompatibilityAdapter.ENABLE_PROPERTY);
+            } else {
+                System.setProperty(DistantHorizonsCompatibilityAdapter.ENABLE_PROPERTY, previous);
+            }
+        }
         System.out.println("DistantHorizonsCompatibilitySmokeTest: " + checks + " checks passed");
     }
 

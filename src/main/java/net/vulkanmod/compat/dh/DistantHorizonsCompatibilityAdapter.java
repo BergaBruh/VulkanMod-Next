@@ -22,7 +22,7 @@ public final class DistantHorizonsCompatibilityAdapter implements CompatAdapter 
     private static volatile boolean active;
 
     public static boolean enabled() {
-        return Boolean.parseBoolean(System.getProperty(ENABLE_PROPERTY, "false"));
+        return Boolean.parseBoolean(System.getProperty(ENABLE_PROPERTY, "true"));
     }
 
     public static boolean active() {
@@ -79,11 +79,11 @@ public final class DistantHorizonsCompatibilityAdapter implements CompatAdapter 
         } else if (!DistantHorizonsVersionSupport.supported(version)) {
             Initializer.LOGGER.warn("Distant Horizons {} is not in the tested version list; LOD bridge stays disabled", version);
         } else if (!enabled()) {
-            Initializer.LOGGER.info("Distant Horizons found; add -D{}=true and -D{}=experimental to enable the Vulkan LOD bridge",
-                    ENABLE_PROPERTY, ExternalRenderPathSupport.MODE_PROPERTY);
+            Initializer.LOGGER.info("Distant Horizons found; Vulkan LOD bridge disabled via -D{}=false",
+                    ENABLE_PROPERTY);
         } else if (!ExternalRenderPathSupport.isExternalLodBridgeEnabled()) {
-            Initializer.LOGGER.info("Distant Horizons found; set -D{}=experimental to enable the Vulkan LOD bridge",
-                    ExternalRenderPathSupport.MODE_PROPERTY);
+            Initializer.LOGGER.info("Distant Horizons found; Vulkan LOD bridge disabled via -D{}={} (set to experimental to enable)",
+                    ExternalRenderPathSupport.MODE_PROPERTY, ExternalRenderPathSupport.mode());
         } else if (isAvailable()) {
             onEnable();
         }
