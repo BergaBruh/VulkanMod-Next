@@ -5,7 +5,8 @@ plugins {
 }
 
 def buildUnixTime = project.findProperty('build_unixtime') ?: (System.currentTimeMillis().intdiv(1000)).toString()
-def resolvedModVersion = project.findProperty('mod_version') ?: "${project.mod_version_base}-${project.mod_version_channel}-${buildUnixTime}"
+def modCoreVersion = "${project.mod_version_base}-${project.mod_version_channel}-${buildUnixTime}"
+def resolvedModVersion = project.findProperty('mod_version') ?: "${modCoreVersion}+${project.minecraft_version}"
 version = resolvedModVersion
 group = project.maven_group
 
@@ -139,7 +140,14 @@ java {
     withSourcesJar()
 }
 
+tasks.named('sourcesJar') {
+    archiveBaseName.set("${project.archives_base_name}-${project.mod_loader}-${project.minecraft_version}")
+    archiveVersion.set(modCoreVersion)
+}
+
 jar {
+    archiveBaseName.set("${project.archives_base_name}-${project.mod_loader}-${project.minecraft_version}")
+    archiveVersion.set(modCoreVersion)
     from("LICENSE") {
         rename { "${it}_${project.base.archivesName.get()}"}
     }
