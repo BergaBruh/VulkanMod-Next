@@ -23,11 +23,26 @@ public final class VulkanFlywheelShaderSources {
             ResourceLocation.parse("vulkanmod:instancing/oit_composite.frag");
     private static final ResourceLocation FRAGMENT_OIT_DEPTH =
             ResourceLocation.parse("vulkanmod:instancing/oit_depth.frag");
+    private static final ResourceLocation UPSTREAM_LIGHT_LUT =
+            ResourceLocation.parse("flywheel:internal/light_lut.glsl");
 
     private final ShaderSources sources;
+    private Boolean sceneIndexedLightLut;
 
     public VulkanFlywheelShaderSources(ResourceManager resourceManager) {
         sources = new ShaderSources(resourceManager);
+    }
+
+    /**
+     * Detects whether the active resource pack (e.g. Sable) overrides {@code flywheel:internal/light_lut.glsl}
+     * with a 4-level scene-indexed LUT ({@code sceneId -> y -> x -> z}) instead of Flywheel's 3-level LUT.
+     */
+    boolean usesSceneIndexedLightLut() {
+        if (sceneIndexedLightLut == null) {
+            String src = sources.get(UPSTREAM_LIGHT_LUT).source();
+            sceneIndexedLightLut = src.contains("_flw_chunkCoordToSectionIndex(uint sceneId,");
+        }
+        return sceneIndexedLightLut;
     }
 
     /** All resource IDs are relative to assets/&lt;namespace&gt;/flywheel/. */

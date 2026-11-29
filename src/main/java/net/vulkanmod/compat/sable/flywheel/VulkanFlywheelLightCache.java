@@ -16,6 +16,7 @@ import java.util.function.BiConsumer;
 final class VulkanFlywheelLightCache {
     private final BiConsumer<ByteBuffer, Long> collect;
     private final TreeSet<Long> requested = new TreeSet<>();
+    private final TreeSet<Long> extra = new TreeSet<>();
     private final TreeSet<Long> dirty = new TreeSet<>();
     private final Map<Long, byte[]> sections = new HashMap<>();
 
@@ -29,19 +30,38 @@ final class VulkanFlywheelLightCache {
 
     /** Replace the complete set of sections needed by the caller. */
     synchronized void sections(Collection<Long> needed) {
-        var next = new TreeSet<Long>(Objects.requireNonNull(needed));
-        for (long section : next) if (!sections.containsKey(section)) dirty.add(section);
-        dirty.retainAll(next);
-        sections.keySet().retainAll(next);
+        Objects.requireNonNull(needed);
         requested.clear();
-        requested.addAll(next);
+        requested.addAll(needed);
+        reconcileNeeded();
+    }
+
+    /** Replace extra world-space sections needed by active embedded visuals (contraptions / sublevels). */
+    synchronized void extraSections(Collection<Long> additional) {
+        Objects.requireNonNull(additional);
+        if (extra.size() == additional.size() && extra.containsAll(additional)) {
+            return;
+        }
+        extra.clear();
+        extra.addAll(additional);
+        reconcileNeeded();
+    }
+
+    private void reconcileNeeded() {
+        var combined = new TreeSet<Long>(requested);
+        combined.addAll(extra);
+        for (long section : combined) {
+            if (!sections.containsKey(section)) dirty.add(section);
+        }
+        dirty.retainAll(combined);
+        sections.keySet().retainAll(combined);
     }
 
     /** Neighboring requested sections contain the changed section's halo. */
     synchronized void onLightUpdate(long section) {
         for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
             long neighbor = SectionPos.offset(section, x, y, z);
-            if (requested.contains(neighbor)) dirty.add(neighbor);
+            if (requested.contains(neighbor) || extra.contains(neighbor)) dirty.add(neighbor);
         }
     }
 
@@ -66,10 +86,12 @@ final class VulkanFlywheelLightCache {
         // Do not publish partial collection if a collector throws.
         sections.putAll(replacements);
         dirty.clear();
-        byte[] packed = new byte[Math.multiplyExact(requested.size(), VulkanFlywheelLightData.SIZE)];
+        var combined = new TreeSet<Long>(requested);
+        combined.addAll(extra);
+        byte[] packed = new byte[Math.multiplyExact(combined.size(), VulkanFlywheelLightData.SIZE)];
         var lut = new HashMap<Long, Integer>();
         int index = 0;
-        for (long section : requested) {
+        for (long section : combined) {
             lut.put(section, index);
             System.arraycopy(sections.get(section), 0, packed, index * VulkanFlywheelLightData.SIZE, VulkanFlywheelLightData.SIZE);
             index++;

@@ -21,7 +21,9 @@ import static org.lwjgl.system.MemoryUtil.NULL;
 import static org.lwjgl.system.MemoryUtil.memASCII;
 import static org.lwjgl.system.MemoryUtil.memAlloc;
 import static org.lwjgl.system.MemoryUtil.memFree;
+import static org.lwjgl.system.MemoryUtil.memGetAddress;
 import static org.lwjgl.system.MemoryUtil.memUTF8;
+import static org.lwjgl.system.MemoryUtil.nmemFree;
 import static org.lwjgl.util.shaderc.Shaderc.*;
 
 public class SPIRVUtils {
@@ -347,7 +349,40 @@ public class SPIRVUtils {
     }
 
     static ByteBuffer encodeIncludeSourceName(String sourceName) {
-        return memUTF8(sourceName);
+        ByteBuffer buffer = memUTF8(sourceName, true);
+        buffer.limit(buffer.limit() - 1);
+        return buffer;
+    }
+
+    static long createIncludeResult(String sourceName, byte[] content, long userData) {
+        ByteBuffer sourceNameBuffer = encodeIncludeSourceName(sourceName);
+        ByteBuffer contentBuffer = memAlloc(content.length + 1);
+        contentBuffer.put(content).put((byte) 0).flip();
+        contentBuffer.limit(content.length);
+
+        return ShadercIncludeResult.malloc()
+                .source_name(sourceNameBuffer)
+                .content(contentBuffer)
+                .user_data(userData)
+                .address();
+    }
+
+    static void releaseIncludeResult(long includeResult) {
+        if (includeResult == NULL) {
+            return;
+        }
+
+        // Read raw pointers directly instead of ShadercIncludeResult.source_name()/content(),
+        // which invoke MemoryUtil.memByteBufferNT1 -> strlen64NT1 and can segfault on un-terminated buffers.
+        long sourceNamePtr = memGetAddress(includeResult + ShadercIncludeResult.SOURCE_NAME);
+        if (sourceNamePtr != NULL) {
+            nmemFree(sourceNamePtr);
+        }
+        long contentPtr = memGetAddress(includeResult + ShadercIncludeResult.CONTENT);
+        if (contentPtr != NULL) {
+            nmemFree(contentPtr);
+        }
+        nmemFree(includeResult);
     }
 
     private static class ShaderIncluder implements ShadercIncludeResolveI {
@@ -370,18 +405,6 @@ public class SPIRVUtils {
             return createIncludeError(requesting, requested, "Unable to find include in registered include paths", user_data);
         }
 
-        private static long createIncludeResult(String sourceName, byte[] content, long userData) {
-            ByteBuffer sourceNameBuffer = encodeIncludeSourceName(sourceName);
-            ByteBuffer contentBuffer = memAlloc(content.length);
-            contentBuffer.put(content).flip();
-
-            return ShadercIncludeResult.malloc()
-                    .source_name(sourceNameBuffer)
-                    .content(contentBuffer)
-                    .user_data(userData)
-                    .address();
-        }
-
         private static long createIncludeError(String requesting, String requested, String reason, long userData) {
             String message = String.format("%s: Unable to include %s: %s", requesting, requested, reason);
             return createIncludeResult("", message.getBytes(StandardCharsets.UTF_8), userData);
@@ -392,14 +415,7 @@ public class SPIRVUtils {
 
         @Override
         public void invoke(long user_data, long include_result) {
-            if (include_result == NULL) {
-                return;
-            }
-
-            ShadercIncludeResult result = ShadercIncludeResult.create(include_result);
-            memFree(result.source_name());
-            memFree(result.content());
-            result.free();
+            releaseIncludeResult(include_result);
         }
     }
 

@@ -21,6 +21,22 @@ public class EarlyWindowCompat {
         handoffComplete = value;
     }
 
+    public static boolean isDummyEarlyWindowProvider() {
+        try {
+            Class<?> clazz = Class.forName("net.neoforged.fml.loading.ImmediateWindowHandler");
+            Field providerField = clazz.getDeclaredField("provider");
+            providerField.setAccessible(true);
+            Object provider = providerField.get(null);
+            if (provider == null) {
+                return true;
+            }
+            Object name = providerField.getType().getMethod("name").invoke(provider);
+            return "dummyprovider".equals(name) || "vulkanmod_noop_earlywindow".equals(name);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static void disableFmlEarlyWindowProvider() {
         try {
             Class<?> clazz = Class.forName("net.neoforged.fml.loading.ImmediateWindowHandler");

@@ -63,6 +63,18 @@ public final class FlywheelBlockEntityBridge {
             FlywheelBlockEntityBridge::currentStorage,
             FlywheelBlockEntityBridge::requestRebuild,
             reason -> net.vulkanmod.Initializer.LOGGER.warn(reason));
+    /**
+     * Client-thread queue for block entities that have a Flywheel visual but still keep their vanilla renderer
+     * ({@code canVisualize == true && skipVanillaRender == false}, e.g. Create belt controllers, mixers, saws,
+     * depots). Vanilla Flywheel's {@code SectionCompilerMixin} always queues these via {@code queueAdd} even when
+     * returning {@code false}; skipping them here leaves their Flywheel geometry missing because their vanilla
+     * renderers omit it whenever Flywheel is active.
+     */
+    private static final FlywheelVisualRegistration<BlockEntity> VISUAL_WITH_VANILLA =
+            new FlywheelVisualRegistration<>(
+                    Flywheel::queueAdd,
+                    FlywheelBlockEntityBridge::isCurrent,
+                    reason -> net.vulkanmod.Initializer.LOGGER.warn(reason));
 
     private FlywheelBlockEntityBridge() {}
 
@@ -70,14 +82,17 @@ public final class FlywheelBlockEntityBridge {
      * Worker-thread safe: registry lookup, a queue submit, and a set lookup. No Flywheel manager access.
      *
      * @return {@code true} when this block entity must not be drawn by the vanilla renderer, which is only the case
-     *         once Flywheel has created a visual for it
+     *         once Flywheel has created a visual for it and its visualizer requests skipping vanilla rendering
      */
     public static boolean tryAdd(BlockEntity blockEntity) {
         if (!LOADED) return false;
         // A demoted backend is being torn down; the vanilla renderer has to take the block back.
         if (FlywheelFallbackController.globallyDemoted()) return false;
+        boolean canVisualize;
         boolean skipVanillaRender;
         try {
+            canVisualize = Flywheel.canVisualize(blockEntity);
+            if (!canVisualize) return false;
             skipVanillaRender = Flywheel.skipVanillaRender(blockEntity);
         } catch (RuntimeException | LinkageError e) {
             // LinkageError covers a half-loaded Flywheel; VirtualMachineError is intentionally left alone.
@@ -87,7 +102,10 @@ public final class FlywheelBlockEntityBridge {
             }
             return false;
         }
-        if (!skipVanillaRender) return false;
+        if (!skipVanillaRender) {
+            VISUAL_WITH_VANILLA.submit(blockEntity);
+            return false;
+        }
         // Always submit, even for an already confirmed block entity: this is also how a visual lost to a manager
         // teardown is restored, because the next client tick drains this submit against the current manager.
         LIFECYCLE.submit(blockEntity);
@@ -116,6 +134,14 @@ public final class FlywheelBlockEntityBridge {
         }
         int confirmedBefore = LIFECYCLE.confirmedCount();
         LIFECYCLE.tick();
+        try {
+            VISUAL_WITH_VANILLA.drain();
+        } catch (RuntimeException | LinkageError e) {
+            if (REPORTED.compareAndSet(false, true)) {
+                net.vulkanmod.Initializer.LOGGER.warn(
+                        "Flywheel failed to drain visual-with-vanilla block entities", e);
+            }
+        }
         int confirmedAfter = LIFECYCLE.confirmedCount();
         if (confirmedBefore == 0 && confirmedAfter > 0) {
             // Evidence for the client log: from here on these block entities are drawn by Flywheel and their sections
@@ -138,6 +164,7 @@ public final class FlywheelBlockEntityBridge {
         if (!LOADED) return;
         int confirmed = LIFECYCLE.confirmedCount();
         LIFECYCLE.reset();
+        VISUAL_WITH_VANILLA.clear();
         if (REBUILDS.pendingCount() > 0) HANDBACK_PENDING.set(true);
         if (confirmed > 0) {
             // Evidence for the client log: these block entities go back to their vanilla renderers, which needs the
@@ -151,7 +178,7 @@ public final class FlywheelBlockEntityBridge {
 
     /** Diagnostics: how many block entity visuals are still waiting for an accepting manager. */
     public static int awaitingCount() {
-        return LOADED ? LIFECYCLE.awaitingCount() : 0;
+        return LOADED ? LIFECYCLE.awaitingCount() + VISUAL_WITH_VANILLA.awaitingCount() : 0;
     }
 
     /** Diagnostics: how many accepted visuals are still waiting to be observed in Flywheel's storage. */
@@ -266,6 +293,20 @@ public final class FlywheelBlockEntityBridge {
     }
 
     private static final class Flywheel {
+        private static boolean canVisualize(BlockEntity blockEntity) {
+            return dev.engine_room.flywheel.lib.visualization.VisualizationHelper.canVisualize(blockEntity);
+        }
+
+        private static boolean queueAdd(BlockEntity blockEntity) {
+            Level level = blockEntity.getLevel();
+            if (level == null) return false;
+            var manager = dev.engine_room.flywheel.api.visualization.VisualizationManager.get(level);
+            if (manager == null) return false;
+            if (!dev.engine_room.flywheel.lib.visualization.VisualizationHelper.canVisualize(blockEntity)) return false;
+            manager.blockEntities().queueAdd(blockEntity);
+            return true;
+        }
+
         private static boolean tryAdd(BlockEntity blockEntity) {
             return dev.engine_room.flywheel.lib.visualization.VisualizationHelper.tryAddBlockEntity(blockEntity);
         }

@@ -131,7 +131,7 @@ public final class GlFunctionRegistry {
     private static final int GL_OBJECT_ACTIVE_UNIFORM_MAX_LENGTH_ARB = 0x8B87;
     private static final int GL_OBJECT_SHADER_SOURCE_LENGTH_ARB = 0x8B88;
 
-    public static final String REPORTED_GL_VERSION = "3.2.0 VulkanMod Compatibility";
+    public static final String REPORTED_GL_VERSION = "3.3.0 VulkanMod Compatibility";
 
     static {
         registerAll();
@@ -537,7 +537,7 @@ public final class GlFunctionRegistry {
     private static int integerValue(int pname, int index) {
         return switch (pname) {
             case GL_MAJOR_VERSION -> 3;
-            case GL_MINOR_VERSION -> 2;
+            case GL_MINOR_VERSION -> 3;
             case GL_NUM_EXTENSIONS -> 0;
             case GL_CONTEXT_PROFILE_MASK -> 1;
             case GL_CONTEXT_FLAGS -> 0;
@@ -559,7 +559,7 @@ public final class GlFunctionRegistry {
             case GL_VENDOR -> pinnedString("VulkanMod");
             case GL_RENDERER -> pinnedString("VulkanMod Vulkan Renderer");
             case GL_VERSION -> pinnedString(REPORTED_GL_VERSION);
-            case GL_SHADING_LANGUAGE_VERSION -> pinnedString("1.50");
+            case GL_SHADING_LANGUAGE_VERSION -> pinnedString("3.30");
             case GL_EXTENSIONS -> pinnedString("");
             default -> pinnedString("");
         };

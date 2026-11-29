@@ -12,6 +12,11 @@ layout(location = 6) in float flw_distance;
 #ifdef _FLW_CRUMBLING
 layout(location = 7) in vec2 flw_vertexCrumblingTexCoord;
 #endif
+#ifdef FLW_EMBEDDED
+layout(location = 8) flat in uint flw_vertexLightingSceneId;
+layout(location = 9) flat in float flw_skyLightScale;
+layout(location = 10) in vec4 flw_vertexLightingPos;
+#endif
 
 layout(set = 0, binding = 2) uniform sampler2D flw_diffuseTex;
 layout(set = 0, binding = 3) uniform sampler2D flw_overlayTex;

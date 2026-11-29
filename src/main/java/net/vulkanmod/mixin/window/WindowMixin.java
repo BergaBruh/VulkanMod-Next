@@ -84,6 +84,22 @@ public abstract class WindowMixin {
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/neoforged/fml/loading/ImmediateWindowHandler;setupMinecraftWindow(Ljava/util/function/IntSupplier;Ljava/util/function/IntSupplier;Ljava/util/function/Supplier;Ljava/util/function/LongSupplier;)J", remap = false), require = 0)
     private long redirectSetupMinecraftWindow(java.util.function.IntSupplier width, java.util.function.IntSupplier height, java.util.function.Supplier title, java.util.function.LongSupplier monitor) {
+        if (EarlyWindowCompat.isDummyEarlyWindowProvider()) {
+            EarlyWindowCompat.setHandoffComplete(true);
+            EarlyWindowCompat.disableFmlEarlyWindowProvider();
+
+            GLFW.glfwDefaultWindowHints();
+            GLFW.glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            boolean waylandUndecorated = (Platform.isGnome() | Platform.isWeston() | Platform.isGeneric()) && Platform.isWayLand();
+            GLFW.glfwWindowHint(GLFW_DECORATED, waylandUndecorated ? GLFW_FALSE : GLFW_TRUE);
+            long freshWindow = GLFW.glfwCreateWindow(width.getAsInt(), height.getAsInt(), (CharSequence) title.get(), monitor.getAsLong(), 0L);
+            if (freshWindow == 0L) {
+                throw new RuntimeException("Failed to create contextless Vulkan window");
+            }
+            net.vulkanmod.Initializer.LOGGER.info("VulkanMod: Created single contextless Vulkan window.");
+            return freshWindow;
+        }
+
         long handle = net.neoforged.fml.loading.ImmediateWindowHandler.setupMinecraftWindow(width, height, (java.util.function.Supplier<String>) title, monitor);
 
         if (GLFW.glfwGetWindowAttrib(handle, GLFW_CLIENT_API) != GLFW_NO_API) {
@@ -93,10 +109,14 @@ public abstract class WindowMixin {
             EarlyWindowCompat.disableFmlEarlyWindowProvider();
 
             GLFW.glfwMakeContextCurrent(0L);
+            GLFW.glfwHideWindow(handle);
             GLFW.glfwDestroyWindow(handle);
+            GLFW.glfwPollEvents();
 
             GLFW.glfwDefaultWindowHints();
             GLFW.glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            boolean waylandUndecorated = (Platform.isGnome() | Platform.isWeston() | Platform.isGeneric()) && Platform.isWayLand();
+            GLFW.glfwWindowHint(GLFW_DECORATED, waylandUndecorated ? GLFW_FALSE : GLFW_TRUE);
             long freshWindow = GLFW.glfwCreateWindow(width.getAsInt(), height.getAsInt(), (CharSequence) title.get(), monitor.getAsLong(), 0L);
             if (freshWindow == 0L) {
                 throw new RuntimeException("Failed to create fresh contextless Vulkan window during FML handoff");

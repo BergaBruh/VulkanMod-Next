@@ -1,8 +1,10 @@
 package net.vulkanmod.mixin.render.vertex;
 
 import com.mojang.blaze3d.vertex.*;
+import net.caffeinemc.mods.sodium.api.vertex.buffer.VertexBufferWriter;
 import net.vulkanmod.interfaces.ExtendedVertexBuilder;
 import net.vulkanmod.render.vertex.VertexUtil;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,7 +13,7 @@ import org.spongepowered.asm.mixin.Shadow;
 
 @Mixin(BufferBuilder.class)
 public abstract class BufferBuilderM
-        implements VertexConsumer, ExtendedVertexBuilder {
+        implements VertexConsumer, ExtendedVertexBuilder, VertexBufferWriter {
 
     @Shadow private boolean fastFormat;
     @Shadow private boolean fullFormat;
@@ -141,6 +143,60 @@ public abstract class BufferBuilderM
             MemoryUtil.memPutInt(ptr + offset + 4, VertexUtil.packNormal(normalX, normalY, normalZ));
         } else {
             VertexConsumer.super.addVertex(x, y, z, color, u, v, overlay, light, normalX, normalY, normalZ);
+        }
+    }
+
+    @Override
+    public void push(MemoryStack stack, long ptr, int count, VertexFormat srcFormat) {
+        if (count <= 0) {
+            return;
+        }
+
+        int stride = srcFormat.getVertexSize();
+        if (srcFormat == this.format) {
+            for (int i = 0; i < count; i++) {
+                long dst = this.beginVertex();
+                MemoryUtil.memCopy(ptr + (long) i * stride, dst, stride);
+                this.elementsToFill = 0;
+            }
+            return;
+        }
+
+        int posOff = srcFormat.getOffset(VertexFormatElement.POSITION);
+        int colOff = srcFormat.getOffset(VertexFormatElement.COLOR);
+        int uv0Off = srcFormat.getOffset(VertexFormatElement.UV0);
+        int uv1Off = srcFormat.getOffset(VertexFormatElement.UV1);
+        int uv2Off = srcFormat.getOffset(VertexFormatElement.UV2);
+        int nrmOff = srcFormat.getOffset(VertexFormatElement.NORMAL);
+
+        for (int i = 0; i < count; i++) {
+            long src = ptr + (long) i * stride;
+            this.ptr = this.beginVertex();
+            this.elementsToFill = this.initialElementsToFill;
+            if (posOff >= 0) {
+                this.position(
+                        MemoryUtil.memGetFloat(src + posOff),
+                        MemoryUtil.memGetFloat(src + posOff + 4),
+                        MemoryUtil.memGetFloat(src + posOff + 8));
+            }
+            if (colOff >= 0) {
+                this.fastColor(MemoryUtil.memGetInt(src + colOff));
+            }
+            if (uv0Off >= 0) {
+                this.fastUv(
+                        MemoryUtil.memGetFloat(src + uv0Off),
+                        MemoryUtil.memGetFloat(src + uv0Off + 4));
+            }
+            if (uv1Off >= 0) {
+                this.fastOverlay(MemoryUtil.memGetInt(src + uv1Off));
+            }
+            if (uv2Off >= 0) {
+                this.light(MemoryUtil.memGetInt(src + uv2Off));
+            }
+            if (nrmOff >= 0) {
+                this.fastNormal(MemoryUtil.memGetInt(src + nrmOff));
+            }
+            this.elementsToFill = 0;
         }
     }
 

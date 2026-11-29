@@ -3,6 +3,7 @@ package net.vulkanmod.render;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.renderer.RenderType;
 import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.render.chunk.build.thread.ThreadBuilderPack;
 import net.vulkanmod.render.vertex.CustomVertexFormat;
 import net.vulkanmod.render.vertex.TerrainRenderType;
@@ -88,6 +89,12 @@ public abstract class PipelineManager {
 
     public static GraphicsPipeline getExternalLodPipeline() { return externalLodPipeline; }
 
+    public static synchronized void ensureExternalLodPipeline() {
+        if (externalLodPipeline == null && ExternalRenderPathSupport.shouldCreateExternalLodPipeline()) {
+            externalLodPipeline = createPipeline("external_lod", "lod", "lod", CustomVertexFormat.EXTERNAL_LOD);
+        }
+    }
+
     public static void destroyPipelines() {
         terrainShaderEarlyZ.cleanUp();
         terrainShader.cleanUp();
@@ -96,6 +103,8 @@ public abstract class PipelineManager {
         renderScaleBlitPipeline.cleanUp();
         if (externalLodPipeline != null) {
             externalLodPipeline.cleanUp();
+            externalLodPipeline = null;
         }
+        ExternalTerrainRenderBridge.clearBuffers();
     }
 }

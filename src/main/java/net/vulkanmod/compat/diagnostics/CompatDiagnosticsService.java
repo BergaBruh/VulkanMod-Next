@@ -172,9 +172,8 @@ public final class CompatDiagnosticsService {
         if (recognized && isUnknown(version)) {
             return VersionStatus.UNKNOWN_VERSION;
         }
-        Optional<String> expectedPrefix = CompatPolicyManager.getVerifiedVersionPrefix(modId);
-        if (expectedPrefix.isPresent()) {
-            return version.startsWith(expectedPrefix.get())
+        if (CompatPolicyManager.getVerifiedVersionPrefix(modId).isPresent()) {
+            return CompatPolicyManager.isVerifiedVersion(modId, version)
                     ? VersionStatus.VERIFIED_PREFIX
                     : VersionStatus.VERSION_MISMATCH;
         }

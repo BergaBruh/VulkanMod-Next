@@ -20,7 +20,9 @@ void main() {
     vec3 modelOffset = ExternalLodModelOffsetAndYOffset.xyz;
     float worldYOffset = ExternalLodModelOffsetAndYOffset.w;
     float microOffset = ExternalLodRenderParams.x;
-    bool isWhiteWorld = ExternalLodRenderParams.z != 0.0;
+    int flags = int(ExternalLodRenderParams.z + 0.5);
+    bool isWhiteWorld = (flags & 1) != 0;
+    bool isReverseZ = (flags & 2) != 0;
 
     vertexPackedPos = vec4(Position);
     vertexWorldPos = vec3(Position.xyz) + modelOffset;
@@ -39,11 +41,12 @@ void main() {
     uint lights = meta & 0xFFu;
     uint skyLight = lights & 15u;
     uint blockLight = lights >> 4u;
-    vec4 lightMapColor = texelFetch(uLightMap, ivec2(int(blockLight), int(skyLight)), 0);
+    vec4 lightMapColor = vec4(texelFetch(uLightMap, ivec2(int(blockLight), int(skyLight)), 0).rgb, 1.0);
 
     vertexColor = isWhiteWorld ? lightMapColor : Color * lightMapColor;
 
     vec4 clip = ExternalLodCombinedMatrix * vec4(vertexWorldPos, 1.0);
-    clip.z = (clip.z + clip.w) * 0.5;
+    float zForward = isReverseZ ? (clip.w - clip.z) * 0.5 : (clip.z + clip.w) * 0.5;
+    clip.z = 0.99990 * clip.w + 0.000095 * zForward;
     gl_Position = clip;
 }

@@ -24,8 +24,12 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.compat.sable.aeronautics.AeronauticsWorldLayers;
 import net.vulkanmod.compat.sable.aeronautics.AeronauticsWorldRenderer;
+import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.render.PipelineManager;
 import net.vulkanmod.render.chunk.buffer.DrawBuffers;
 import net.vulkanmod.render.chunk.frustum.VFrustum;
@@ -47,6 +51,7 @@ import net.vulkanmod.vulkan.texture.VTextureSelector;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 
 import java.util.*;
 
@@ -322,6 +327,15 @@ public class WorldRenderer {
         if (AeronauticsWorldLayers.isGhost(renderType)) return;
         TerrainRenderType terrainRenderType = TerrainRenderType.get(renderType);
         TerrainRenderState.prepareWorldTerrainState();
+        if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
+                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
+            if (GlFramebuffer.getBoundId() != 0) {
+                GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            }
+            if (VRenderSystem.clearDepthValue != 1.0f) {
+                VRenderSystem.clearDepth(1.0);
+            }
+        }
         renderType.setupRenderState();
 
         if (!Initializer.CONFIG.backFaceCulling

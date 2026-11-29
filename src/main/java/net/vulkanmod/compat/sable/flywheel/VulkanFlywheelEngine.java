@@ -96,6 +96,9 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
         }
         if (!draws.canDraw()) return;
         try {
+            // Ensure world-space sections around active embeddings (e.g. Sable/Aeronautics sublevels and moving
+            // Create contraptions) are present in the light cache so smooth/embedded light lookups do not miss.
+            lightCache.extraSections(collectEmbeddingLightSections());
             // Inside the guard on purpose: the light snapshot and its storage buffers can fail too, and an
             // exception here used to escape straight into Flywheel's render loop.
             draws.beginLight(lightCache.snapshot());
@@ -110,8 +113,12 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
                 instancers.draw(draws, context, renderOrigin, new org.joml.Matrix4f(), new org.joml.Matrix3f(), false);
                 synchronized (embeddings) {
                     for (var embedding : embeddings) {
+                        var composedPose = embedding.composedPose();
+                        var composedNormal = embedding.composedNormal();
                         synchronized (embedding.data) {
-                            embedding.instancers.draw(draws, context, renderOrigin, embedding.data.pose(), embedding.data.normal(), true);
+                            embedding.instancers.draw(draws, context, renderOrigin, composedPose,
+                                    composedNormal, embedding.data.lightingTransform(),
+                                    embedding.data.lightingSceneId(), embedding.data.skyLightScale(), true);
                         }
                     }
                 }
@@ -201,6 +208,35 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
             List.copyOf(embeddings).forEach(VulkanEmbedding::delete);
         }
         lightCache.sections(java.util.Set.of());
+        lightCache.extraSections(java.util.Set.of());
+    }
+
+    private java.util.Set<Long> collectEmbeddingLightSections() {
+        List<VulkanEmbedding> snapshot;
+        synchronized (embeddings) {
+            if (embeddings.isEmpty()) {
+                return java.util.Set.of();
+            }
+            snapshot = List.copyOf(embeddings);
+        }
+        var extra = new java.util.HashSet<Long>();
+        for (var embedding : snapshot) {
+            var pose = embedding.composedPose();
+            int wx = renderOrigin.getX() + (int) Math.floor(pose.m30());
+            int wy = renderOrigin.getY() + (int) Math.floor(pose.m31());
+            int wz = renderOrigin.getZ() + (int) Math.floor(pose.m32());
+            int sx = SectionPos.blockToSectionCoord(wx);
+            int sy = SectionPos.blockToSectionCoord(wy);
+            int sz = SectionPos.blockToSectionCoord(wz);
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -2; dz <= 2; dz++) {
+                        extra.add(SectionPos.asLong(sx + dx, sy + dy, sz + dz));
+                    }
+                }
+            }
+        }
+        return extra;
     }
 
     @Override
@@ -210,7 +246,11 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
 
     @Override
     public VisualEmbedding createEmbedding(Vec3i renderOrigin) {
-        VulkanEmbedding embedding = new VulkanEmbedding(renderOrigin);
+        return createChildEmbedding(null, renderOrigin);
+    }
+
+    private VisualEmbedding createChildEmbedding(VulkanEmbedding parent, Vec3i renderOrigin) {
+        VulkanEmbedding embedding = new VulkanEmbedding(parent, renderOrigin);
         synchronized (embeddings) {
             embeddings.add(embedding);
         }
@@ -252,8 +292,15 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
         }
 
         synchronized void draw(VulkanFlywheelDraws draws, RenderContext context, Vec3i origin, Matrix4fc pose, Matrix3fc normal, boolean embedded) {
+            draw(draws, context, origin, pose, normal, pose, 0, 1.0f, embedded);
+        }
+
+        synchronized void draw(VulkanFlywheelDraws draws, RenderContext context, Vec3i origin, Matrix4fc pose,
+                               Matrix3fc normal, Matrix4fc lightingMatrix, int lightingSceneId, float skyLightScale,
+                               boolean embedded) {
             batches.values().forEach(types -> types.forEach((type, models) -> models.forEach((model, instancer) ->
-                    draws.draw(context, origin, pose, normal, type, model, instancer, embedded))));
+                    draws.draw(context, origin, pose, normal, lightingMatrix, lightingSceneId, skyLightScale,
+                            type, model, instancer, embedded))));
         }
 
         synchronized void close() {
@@ -265,12 +312,24 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
     }
 
     private final class VulkanEmbedding implements VisualEmbedding {
+        private final VulkanEmbedding parent;
         private final VulkanEmbeddingData data = new VulkanEmbeddingData();
         private final Vec3i origin;
         private final InstancerGroup instancers = new InstancerGroup();
 
-        private VulkanEmbedding(Vec3i origin) {
+        private VulkanEmbedding(VulkanEmbedding parent, Vec3i origin) {
+            this.parent = parent;
             this.origin = origin;
+        }
+
+        private org.joml.Matrix4f composedPose() {
+            org.joml.Matrix4f local = data.pose();
+            return parent == null ? local : parent.composedPose().mul(local);
+        }
+
+        private org.joml.Matrix3f composedNormal() {
+            org.joml.Matrix3f local = data.normal();
+            return parent == null ? local : parent.composedNormal().mul(local);
         }
 
         @Override
@@ -298,7 +357,7 @@ final class VulkanFlywheelEngine implements Engine, VisualizationContext, Instan
 
         @Override
         public VisualEmbedding createEmbedding(Vec3i renderOrigin) {
-            return VulkanFlywheelEngine.this.createEmbedding(renderOrigin);
+            return createChildEmbedding(this, renderOrigin);
         }
     }
 }

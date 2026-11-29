@@ -65,6 +65,7 @@ public final class VulkanFlywheelVisualLifecycleSmokeTest {
         releaseRebuildFailureExplainsInvisibility();
         windowsAdvanceWithoutRenderFrames();
         tickIsPumpedByTheClientTickOnly();
+        bridgeQueuesNonSkippingVisuals();
         System.out.println("VISUAL_LIFECYCLE_OK " + checks);
     }
 
@@ -544,6 +545,23 @@ public final class VulkanFlywheelVisualLifecycleSmokeTest {
             }
         }
         check(callers == 1, "exactly one class may pump the bridge, found " + callers);
+    }
+
+    /**
+     * Regression: block entities with {@code canVisualize == true && skipVanillaRender == false} (such as Create
+     * mechanical belt controllers) must still be queued to Flywheel while keeping their vanilla renderer.
+     */
+    private static void bridgeQueuesNonSkippingVisuals() throws Exception {
+        String source = Files.readString(
+                Path.of("src/main/java/net/vulkanmod/compat/sable/flywheel/FlywheelBlockEntityBridge.java"));
+        check(source.contains("Flywheel.canVisualize(blockEntity)"),
+                "bridge must check canVisualize before skipVanillaRender");
+        check(source.contains("VISUAL_WITH_VANILLA.submit(blockEntity)"),
+                "bridge must queue visual-with-vanilla block entities instead of dropping them");
+        check(source.contains("VISUAL_WITH_VANILLA.drain()"),
+                "bridge tick must drain visual-with-vanilla block entities");
+        check(source.contains("VISUAL_WITH_VANILLA.clear()"),
+                "bridge reset must clear visual-with-vanilla block entities");
     }
 
     /** Counts real call statements of the bridge pump, ignoring javadoc and line comments that only mention it. */

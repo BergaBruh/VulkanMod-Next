@@ -74,6 +74,11 @@ void main() {
 #ifdef _FLW_CRUMBLING
     flw_vertexCrumblingTexCoord = _vkm_crumblingTexCoord();
 #endif
+#ifdef FLW_EMBEDDED
+    flw_vertexLightingPos = _vkm_lightingSceneMatrix * flw_vertexPos;
+    flw_vertexLightingSceneId = _vkm_lightingSceneId;
+    flw_skyLightScale = _vkm_skyLightScale;
+#endif
     flw_vertexPos = _vkm_embeddingPose * flw_vertexPos;
     flw_vertexNormal = normalize(_vkm_embeddingNormal * flw_vertexNormal);
     flw_distance = fogDistance(flw_vertexPos.xyz, _flw_cameraPos.xyz, flw_fogShape);

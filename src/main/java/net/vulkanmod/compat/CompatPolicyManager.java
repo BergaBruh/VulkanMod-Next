@@ -35,14 +35,7 @@ public class CompatPolicyManager {
             return CompatMode.INCOMPATIBLE;
         }
 
-        String activeVersion = CompatDetector.getModVersion(normalizedId);
-        String expectedVersion = verifiedModVersions.get(normalizedId);
-
-        if (expectedVersion != null && activeVersion.startsWith(expectedVersion)) {
-
-            return CompatMode.SAFE;
-        }
-
+        // ponytail: policy never varied by version; verified prefixes are diagnostics/version gating.
         return CompatMode.SAFE;
     }
 
@@ -62,6 +55,19 @@ public class CompatPolicyManager {
         }
 
         return CompatCategory.UNKNOWN;
+    }
+
+    public static boolean isVerifiedVersion(String modId, String version) {
+        Optional<String> prefix = getVerifiedVersionPrefix(modId);
+        if (prefix.isEmpty() || version == null) {
+            return false;
+        }
+        for (String candidate : prefix.get().split(",")) {
+            if (version.startsWith(candidate.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static Optional<String> getVerifiedVersionPrefix(String modId) {

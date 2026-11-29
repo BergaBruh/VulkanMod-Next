@@ -18,9 +18,13 @@ import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.core.Vec3i;
 import net.minecraft.resources.ResourceLocation;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.gl.GlTexture;
 import net.vulkanmod.vulkan.Renderer;
+import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.memory.StorageBuffer;
 import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.joml.Matrix3f;
@@ -28,6 +32,7 @@ import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -87,7 +92,13 @@ final class VulkanFlywheelDraws {
         // A frame can fail between beginLight and endLight; drop whatever is still referenced before new
         // buffers are published, otherwise the stale handles leak and endLight would free them twice.
         endLight();
-        int[] lut = VulkanFlywheelLightLut.build(snapshot.lut());
+        if (sources == null) {
+            var client = Minecraft.getInstance();
+            if (client != null && client.getResourceManager() != null) {
+                sources = new VulkanFlywheelShaderSources(client.getResourceManager());
+            }
+        }
+        int[] lut = VulkanFlywheelLightLut.build(snapshot.lut(), sources != null && sources.usesSceneIndexedLightLut());
         var data = snapshot.data();
         var lutBytes = MemoryUtil.memAlloc(Math.multiplyExact(lut.length, Integer.BYTES));
         ByteBuffer sectionBytes = null;
@@ -142,6 +153,12 @@ final class VulkanFlywheelDraws {
 
     void draw(RenderContext context, Vec3i origin, Matrix4fc pose, Matrix3fc normal,
               InstanceType<?> type, Model model, VulkanInstancer<?> instancer, boolean embedded) {
+        draw(context, origin, pose, normal, pose, 0, 1.0f, type, model, instancer, embedded);
+    }
+
+    void draw(RenderContext context, Vec3i origin, Matrix4fc pose, Matrix3fc normal,
+              Matrix4fc lightingMatrix, int lightingSceneId, float skyLightScale,
+              InstanceType<?> type, Model model, VulkanInstancer<?> instancer, boolean embedded) {
         var client = Minecraft.getInstance();
         var gameRenderer = client.gameRenderer;
         var overlay = image(gameRenderer.overlayTexture().texture.getId());
@@ -159,7 +176,17 @@ final class VulkanFlywheelDraws {
         if (upload == null) return;
         var instances = upload.buffer();
         boolean deferred = false;
+        Matrix4fc effectiveLightingMatrix = lightingSceneId == 0 ? pose : lightingMatrix;
         try {
+            if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
+                    && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
+                if (GlFramebuffer.getBoundId() != 0) {
+                    GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+                }
+                if (VRenderSystem.clearDepthValue != 1.0f) {
+                    VRenderSystem.clearDepth(1.0);
+                }
+            }
             GlFramebuffer.ensureDrawFramebufferRendering();
             if (Renderer.getInstance().getBoundRenderPass() == null) return;
             for (var configured : model.meshes()) {
@@ -180,7 +207,8 @@ final class VulkanFlywheelDraws {
                         pendingInstances.add(instances);
                     }
                     var frameCopy = MemoryUtil.memAlloc(VulkanFlywheelFrame.SIZE);
-                    writeFrame(frameCopy, context, projection, camera, material, pose, normal, origin);
+                    writeFrame(frameCopy, context, projection, camera, material, pose, normal, origin,
+                            effectiveLightingMatrix, lightingSceneId, skyLightScale);
                     oitDraws.add(new OitDraw(type, material, embedded, mesh, instances, upload.count(), texture,
                             overlay, lightmap, frameCopy));
                     if (orderIndependent || debugDeferral) {
@@ -192,7 +220,8 @@ final class VulkanFlywheelDraws {
                 }
                 try (var stack = MemoryStack.stackPush()) {
                     var frame = stack.malloc(VulkanFlywheelFrame.SIZE);
-                    writeFrame(frame, context, projection, camera, material, pose, normal, origin);
+                    writeFrame(frame, context, projection, camera, material, pose, normal, origin,
+                            effectiveLightingMatrix, lightingSceneId, skyLightScale);
                     var pipeline = pipelines.computeIfAbsent(ShaderKey.of(type, material, embedded),
                             key -> VulkanFlywheelPipeline.create(sources, key.type(), material, key.embedded(),
                                     false, VulkanFlywheelPipeline.OitMode.NONE, -1));
@@ -389,6 +418,12 @@ final class VulkanFlywheelDraws {
 
     private static void writeFrame(ByteBuffer dst, RenderContext context, Matrix4fc projection, Vector3f camera,
                                    Material material, Matrix4fc pose, Matrix3fc normal, Vec3i origin) {
+        writeFrame(dst, context, projection, camera, material, pose, normal, origin, pose, 0, 1.0f);
+    }
+
+    private static void writeFrame(ByteBuffer dst, RenderContext context, Matrix4fc projection, Vector3f camera,
+                                   Material material, Matrix4fc pose, Matrix3fc normal, Vec3i origin,
+                                   Matrix4fc lightingMatrix, int lightingSceneId, float skyLightScale) {
         var lights = RenderSystem.shaderLightDirections;
         VulkanFlywheelFrame.write(dst, projection, camera,
                 ((LevelRendererAccessor) context.renderer()).flywheel$getTicks() + context.partialTick(),
@@ -396,6 +431,7 @@ final class VulkanFlywheelDraws {
                 RenderSystem.getShaderFogColor(), RenderSystem.getShaderFogStart(), RenderSystem.getShaderFogEnd(),
                 context.level().effects().constantAmbientLight(), lights[0], lights[1], pose, normal, origin);
         VulkanFlywheelFrame.writeDepthZW(dst, context.projection());
+        VulkanFlywheelFrame.writeLighting(dst, lightingMatrix, lightingSceneId, skyLightScale);
     }
 
     @SuppressWarnings("unchecked")

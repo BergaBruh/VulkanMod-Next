@@ -98,10 +98,10 @@ public class GL11M {
     @Overwrite(remap = false)
     public static String glGetString(@NativeType("GLenum") int name) {
         return switch (name) {
-            case GL11.GL_VERSION -> "3.2.0 VulkanMod Compatibility";
+            case GL11.GL_VERSION -> "3.3.0 VulkanMod Compatibility";
             case GL11.GL_VENDOR -> "VulkanMod";
             case GL11.GL_RENDERER -> "VulkanMod Vulkan Renderer";
-            case GL20.GL_SHADING_LANGUAGE_VERSION -> "1.50 VulkanMod Compatibility";
+            case GL20.GL_SHADING_LANGUAGE_VERSION -> "3.30 VulkanMod Compatibility";
             case GL11.GL_EXTENSIONS -> "";
             default -> "";
         };
