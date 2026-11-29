@@ -18,8 +18,14 @@ import net.vulkanmod.render.chunk.TerrainRenderState;
 import net.vulkanmod.render.chunk.VanillaSectionInvalidation;
 import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.compat.sable.render.SublevelRenderScope;
+import net.vulkanmod.gl.GlFramebuffer;
+import net.vulkanmod.vulkan.VRenderSystem;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL30;
 import org.spongepowered.asm.mixin.*;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -64,6 +70,15 @@ public abstract class LevelRendererMixin {
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;checkPoseStack(Lcom/mojang/blaze3d/vertex/PoseStack;)V", ordinal = 1, shift = At.Shift.BEFORE))
     private void renderBlockEntities(DeltaTracker deltaTracker, boolean bl, Camera camera, GameRenderer gameRenderer, LightTexture lightTexture, Matrix4f matrix4f, Matrix4f matrix4f2, CallbackInfo ci) {
+        if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
+                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
+            if (GlFramebuffer.getBoundId() != 0) {
+                GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+            }
+            if (VRenderSystem.clearDepthValue != 1.0f) {
+                VRenderSystem.clearDepth(1.0);
+            }
+        }
         Vec3 pos = camera.getPosition();
         PoseStack poseStack = new PoseStack();
 

@@ -17,9 +17,30 @@ public final class VulkanFlywheelSableShaderSmokeTest {
 
     public static void main(String[] args) throws Exception {
         testSceneIndexedLightLut();
+        testLightCacheExtraSections();
         testFrameLightingOffsets();
         testSableEmbeddedSpirvCompilation();
         System.out.println("VulkanFlywheelSableShaderSmokeTest: " + checks + " checks passed");
+    }
+
+    private static void testLightCacheExtraSections() {
+        var collected = new java.util.ArrayList<Long>();
+        var cache = new VulkanFlywheelLightCache((buf, sec) -> collected.add(sec));
+        long s1 = packSectionPos(1, 2, 3);
+        long s2 = packSectionPos(16, 4, -52);
+        cache.sections(java.util.List.of(s1));
+        cache.extraSections(java.util.List.of(s2));
+        var snap = cache.snapshot();
+        check(snap.lut().containsKey(s1) && snap.lut().containsKey(s2), "light cache merges requested and extra sections");
+        check(collected.size() == 2, "both sections collected once");
+        // Repeating the same extraSections must not re-collect
+        cache.extraSections(java.util.List.of(s2));
+        cache.snapshot();
+        check(collected.size() == 2, "unchanged extraSections is a no-op");
+        // Clearing extraSections drops s2 cleanly
+        cache.extraSections(java.util.List.of());
+        var snap2 = cache.snapshot();
+        check(snap2.lut().containsKey(s1) && !snap2.lut().containsKey(s2), "clearing extraSections drops old extra section");
     }
 
     private static void testSceneIndexedLightLut() {

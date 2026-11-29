@@ -157,6 +157,7 @@ public abstract class BufferBuilderM
             for (int i = 0; i < count; i++) {
                 long dst = this.beginVertex();
                 MemoryUtil.memCopy(ptr + (long) i * stride, dst, stride);
+                this.elementsToFill = 0;
             }
             return;
         }
@@ -195,6 +196,7 @@ public abstract class BufferBuilderM
             if (nrmOff >= 0) {
                 this.fastNormal(MemoryUtil.memGetInt(src + nrmOff));
             }
+            this.elementsToFill = 0;
         }
     }
 

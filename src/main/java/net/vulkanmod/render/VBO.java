@@ -513,6 +513,7 @@ public class VBO {
                             : null;
                     try {
                         validateGeometry(scopedPipeline);
+                        VRenderSystem.setPrimitiveTopology(this.mode);
                         renderer.bindGraphicsPipeline(scopedPipeline);
                         VTextureSelector.bindShaderTextures(scopedPipeline);
                         renderer.uploadAndBindUBOs(scopedPipeline);

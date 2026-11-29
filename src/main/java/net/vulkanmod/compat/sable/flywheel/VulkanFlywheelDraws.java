@@ -18,9 +18,13 @@ import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.core.Vec3i;
 import net.minecraft.resources.ResourceLocation;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.gl.GlTexture;
 import net.vulkanmod.vulkan.Renderer;
+import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.memory.StorageBuffer;
 import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.joml.Matrix3f;
@@ -28,6 +32,7 @@ import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -173,6 +178,15 @@ final class VulkanFlywheelDraws {
         boolean deferred = false;
         Matrix4fc effectiveLightingMatrix = lightingSceneId == 0 ? pose : lightingMatrix;
         try {
+            if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
+                    && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
+                if (GlFramebuffer.getBoundId() != 0) {
+                    GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+                }
+                if (VRenderSystem.clearDepthValue != 1.0f) {
+                    VRenderSystem.clearDepth(1.0);
+                }
+            }
             GlFramebuffer.ensureDrawFramebufferRendering();
             if (Renderer.getInstance().getBoundRenderPass() == null) return;
             for (var configured : model.meshes()) {
