@@ -2,6 +2,7 @@ package net.vulkanmod.vulkan.framebuffer;
 
 import it.unimi.dsi.fastutil.longs.Long2ReferenceOpenHashMap;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.compat.EarlyWindowCompat;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.gl.GlTexture;
 import net.vulkanmod.render.util.MathUtil;
@@ -78,6 +79,17 @@ public class SwapChain extends Framebuffer {
             VkSurfaceFormatKHR surfaceFormat = getFormat(surfaceProperties.formats);
             int presentMode = getPresentMode(surfaceProperties.presentModes);
             VkExtent2D extent = getExtent(surfaceProperties.capabilities);
+
+            if (this.swapChainId == VK_NULL_HANDLE
+                    && (extent.width() == 0 || extent.height() == 0)
+                    && EarlyWindowCompat.hasDeferredShowWindow(Vulkan.window)) {
+                EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
+                EarlyWindowCompat.showDeferredWindow();
+                surfaceProperties = DeviceManager.querySurfaceProperties(device.getPhysicalDevice(), stack);
+                surfaceFormat = getFormat(surfaceProperties.formats);
+                presentMode = getPresentMode(surfaceProperties.presentModes);
+                extent = getExtent(surfaceProperties.capabilities);
+            }
 
             if (extent.width() == 0 && extent.height() == 0) {
                 if (this.swapChainId != VK_NULL_HANDLE) {

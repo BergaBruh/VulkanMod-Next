@@ -12,6 +12,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.main.GameConfig;
 import net.minecraft.client.renderer.GameRenderer;
+import net.vulkanmod.compat.EarlyWindowCompat;
 import net.vulkanmod.compat.ExternalClientFaultBoundary;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.compat.opengl.GlCapabilitiesFallback;
@@ -48,6 +49,8 @@ public class MinecraftMixin {
     @Inject(method = "<init>", at = @At(value = "RETURN"))
     private void forceGraphicsMode(GameConfig gameConfig, CallbackInfo ci) {
         clampUnsupportedGraphicsMode();
+        EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
+        EarlyWindowCompat.showDeferredWindow();
     }
 
     @Unique
@@ -64,6 +67,8 @@ public class MinecraftMixin {
 
     @Inject(method = "runTick", at = @At(value = "HEAD"))
     private void resetBuffers(boolean bl, CallbackInfo ci) {
+        EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
+        EarlyWindowCompat.showDeferredWindow();
         MinecraftBenchmarkController.onClientTick((Minecraft) (Object) this);
         clampUnsupportedGraphicsMode();
         Renderer.getInstance().preInitFrame();
@@ -134,6 +139,7 @@ public class MinecraftMixin {
 
     @Inject(method = "close", at = @At(value = "HEAD"))
     public void close(CallbackInfo ci) {
+        EarlyWindowCompat.clearWindow();
         Vulkan.waitIdle();
     }
 

@@ -3,6 +3,7 @@ package net.vulkanmod.mixin.window;
 import com.mojang.blaze3d.platform.*;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.compat.EarlyWindowCompat;
 import net.vulkanmod.config.Config;
 import net.vulkanmod.config.Platform;
 import net.vulkanmod.config.video.VideoModeManager;
@@ -18,6 +19,7 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -73,17 +75,33 @@ public abstract class WindowMixin {
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwSetWindowSizeLimits(JIIII)V"))
     private void redirect4(long window, int minwidth, int minheight, int maxwidth, int maxheight) { }
 
+    @Unique
+    private boolean vulkanmod$deferredVisibleHint = false;
+
     @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwCreateWindow(IILjava/lang/CharSequence;JJ)J"), require = 0)
     private void vulkanHint(WindowEventHandler windowEventHandler, ScreenManager screenManager, DisplayData displayData, String string, String string2, CallbackInfo ci) {
         GLFW.glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 
         boolean b = (Platform.isGnome() | Platform.isWeston() | Platform.isGeneric()) && Platform.isWayLand();
         GLFW.glfwWindowHint(GLFW_DECORATED, (b ? GLFW_FALSE : GLFW_TRUE));
+
+        if (Platform.isWindows() && !this.fullscreen) {
+            GLFW.glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            this.vulkanmod$deferredVisibleHint = true;
+        }
     }
 
     @Inject(method = "<init>", at = @At(value = "RETURN"))
     private void getHandle(WindowEventHandler windowEventHandler, ScreenManager screenManager, DisplayData displayData, String string, String string2, CallbackInfo ci) {
         net.vulkanmod.Initializer.LOGGER.info("VulkanMod: WindowMixin initialization finished.");
+
+        if (this.vulkanmod$deferredVisibleHint) {
+            GLFW.glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+            this.vulkanmod$deferredVisibleHint = false;
+            EarlyWindowCompat.registerWindow(this.window, true);
+        } else {
+            EarlyWindowCompat.registerWindowIfAbsent(this.window, false);
+        }
 
         if (GLFW.glfwGetWindowAttrib(this.window, GLFW_CLIENT_API) != GLFW_NO_API) {
             net.vulkanmod.Initializer.LOGGER.warn("VulkanMod: Reusing NeoForge early-display window with an existing OpenGL context.");

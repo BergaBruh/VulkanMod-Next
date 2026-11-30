@@ -17,7 +17,7 @@ import java.nio.file.Path;
 public class Initializer {
 	public static final Logger LOGGER = LogManager.getLogger("VulkanMod");
 
-	private static String VERSION = "0.4.0-alpha+1.21.1";
+	private static String VERSION = "0.4.1-alpha+1.21.1";
 	public static Config CONFIG;
 
 	static {

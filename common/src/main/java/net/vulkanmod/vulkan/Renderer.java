@@ -758,7 +758,8 @@ public class Renderer {
         Vulkan.getStagingBuffer().reset();
 
         long uploadPhaseStart = System.nanoTime();
-        boolean chunkUploadWork = WorldRenderer.getInstance().uploadSections();
+        WorldRenderer worldRenderer = WorldRenderer.getInstance();
+        boolean chunkUploadWork = worldRenderer != null && worldRenderer.uploadSections();
         UploadManager.INSTANCE.submitUploads();
         long uploadPhaseNanos = System.nanoTime() - uploadPhaseStart;
         if (Initializer.CONFIG.adaptiveChunkUploads && chunkUploadWork) {
@@ -843,11 +844,14 @@ public class Renderer {
         framePreparation.recreated();
 
         this.onResizeCallbacks.forEach(Runnable::run);
-        this.internalResizeDisplayNotification = true;
-        try {
-            ((WindowAccessor) (Object) Minecraft.getInstance().getWindow()).getEventHandler().resizeDisplay();
-        } finally {
-            this.internalResizeDisplayNotification = false;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft != null && minecraft.getWindow() != null && minecraft.gameRenderer != null) {
+            this.internalResizeDisplayNotification = true;
+            try {
+                ((WindowAccessor) (Object) minecraft.getWindow()).getEventHandler().resizeDisplay();
+            } finally {
+                this.internalResizeDisplayNotification = false;
+            }
         }
 
         currentFrame = 0;
