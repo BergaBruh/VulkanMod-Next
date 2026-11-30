@@ -1,51 +1,37 @@
 # VulkanMod Next 0.4.0-alpha
 -# Minecraft 1.21.1 | NeoForge
 
-This update restores Essential's interface and previews, fixes upside-down loading backgrounds, and addresses several mod compatibility crashes.
+This release introduces the **VulkanMod Next** fork, adding native Vulkan Flywheel rendering, experimental Distant Horizons and Voxy LOD bridge support, a Sodium API compatibility layer, and shader/Veil stability fixes.
 
-## Compatibility Changes
+## Highlights & New Features
 
-### Essential
-- Added support for Essential 1.5.1's updated interface renderer
-- Fixed missing or corrupted menu text and interface elements
-- Fixed upside-down buttons and overlays
-- Fixed blank Wardrobe player previews and bundle previews
-- Corrected clipping when rendering players into offscreen textures
-- Fixed texture-size checks attempting unnecessary GPU allocations
+### Native Vulkan Flywheel Backend
+- Added a native Vulkan instanced rendering backend (`vulkanmod:vulkan`) for Flywheel, enabled by default (`flywheelBackend` in `config/vulkanmod/config.json`, or override via `-Dvulkanmod.compat.sable.flywheel.experimental=true|false`)
+- Added Order-Independent Transparency (OIT) shaders and compositing, light cache & light LUT support, storage-buffer pipeline bindings, section rebuild queues, and block-entity/visual lifecycle bridges
+- Added automatic recovery and demotion fallback so Flywheel falls back cleanly if a Vulkan render pass fails
+- Fixed Flywheel shader compilation, Sable shader compatibility, and block-entity visual rendering
 
-### Veil and Sable
-- Fixed a crash caused by unavailable shader matrix uniforms
-- Corrected shader-stage handling for supported Veil rendering paths
-- Checked powered Aeronautics burner rendering with Sable and Veil
+### Distant Horizons & Voxy (Experimental LOD Bridge)
+- Enabled the experimental Vulkan external LOD terrain bridge by default (`-Dvulkanmod.compat.externalLod=experimental`; set `safe` or `off` to disable)
+- Added Distant Horizons support for tested versions `2.4.2-b`, `3.3.2`, and `3.3.3` (16-byte LOD layout), with conflict checks for separate bridge mods (`dhvulkanmod`, `distant-horizons-vulkanmod`)
+- Added opt-in Voxy support for versions `0.2.9-alpha`, `0.2.15-beta`, `0.2.16-beta`, and `0.2.19` (`-Dvulkanmod.compat.voxy=true`) and Roxy incompatibility diagnostics
+- Resolved rendering conflicts when running Distant Horizons alongside Flywheel
 
-### Simply Swords and SimplyTooltips
-- Fixed tooltips leaving other inventory items greyed out
-- Restored rendering state after tooltip and item-preview drawing
+### Sodium API Compatibility Layer
+- Added `net.caffeinemc.mods.sodium.api.*` compatibility classes (`VertexBufferWriter`, common vertex formats/attributes, color and matrix utilities, `MemoryIntrinsics`, `SpriteUtil`) wired into `BufferBuilderM` for mods that call Sodium's API without Sodium installed
 
-### Scorched Guns
-- Fixed a startup compatibility crash with the Scorched Guns 1.0.2 port
-- Updated rendering-hook detection to handle differences between versions
-
-## Rendering Changes
-- Unified viewport orientation handling across screen and offscreen targets
-- Corrected positioning for partial viewports
-- Preserved viewport state when switching or restoring render targets
-- Fixed framebuffer activation when a mod attaches its textures after binding the framebuffer
-- Preserved the screen's orientation when another framebuffer shares its color texture
-
-## Bugs Fixed
-- Blurred world-loading panoramas appearing upside down
-- Offscreen previews being clipped using window coordinates
-- Crashes involving missing texture uploads
-- Repeated resize callbacks causing rendering re-entry
-- Incorrect viewport dimensions being returned to mods
+## Fixes & Packaging Changes
+- Added fallback to Vulkan when a Veil shader draw cannot be prepared
+- Fixed reading raw pointers and NUL-terminated buffers in SPIR-V shader `#include` release handling
+- Rebranded project metadata, update checker, and release artifacts to **VulkanMod Next** (`VulkanMod-Next-<loader>-<mc>-<version>.jar`)
+- Updated `README.md`, `CHANGELOG.md`, and added `BUILD.md` for manual and multi-version builds
 
 ## Known Issues
+- External LOD rendering (Distant Horizons / Voxy) is experimental; disable with `-Dvulkanmod.compat.externalLod=off` if you hit visual issues
 - Tutorial notifications may flicker in the Essential Wardrobe
-- Further performance optimization is still in progress
 - Moving Sable assemblies require additional testing
-- Full compatibility with every modpack has not been verified
+- Further performance optimization and full modpack compatibility verification are still in progress
 
-Install the production JAR for Minecraft 1.21.1 with NeoForge. Source archives are provided separately. See SHA256SUMS.txt for download checksums.
+Install the production JAR (`VulkanMod-Next-neoforge-1.21.1-*.jar`) for Minecraft 1.21.1 with NeoForge. Source archives are provided separately. See `SHA256SUMS.txt` for download checksums.
 
-Licensed under LGPL-3.0-only. Corresponding source and build scripts accompany this release. See LICENSE, COPYING, and NOTICE.
+Licensed under LGPL-3.0-only. Corresponding source and build scripts accompany this release. See `LICENSE`, `COPYING`, and `NOTICE`.
