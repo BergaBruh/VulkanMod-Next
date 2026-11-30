@@ -121,6 +121,7 @@ public class EarlyWindowCompat {
         earlyGlCapabilities = null;
 
         GLCapabilities previousCaps = (earlyHandle != 0L && earlyCaps != null) ? getCurrentGlCapabilitiesSafe() : null;
+        boolean destroyEarlyAfterShow = false;
         try {
             if (earlyHandle != 0L && earlyCaps != null) {
                 if (windowHandle != 0L) {
@@ -138,8 +139,13 @@ public class EarlyWindowCompat {
                             if (maximized) {
                                 deferredMaximize = true;
                             } else {
+                                IntBuffer curW = stack.ints(0);
+                                IntBuffer curH = stack.ints(0);
+                                GLFW.glfwGetWindowSize(windowHandle, curW, curH);
                                 GLFW.glfwSetWindowPos(windowHandle, px.get(0), py.get(0));
-                                GLFW.glfwSetWindowSize(windowHandle, w, h);
+                                if (curW.get(0) != w || curH.get(0) != h) {
+                                    GLFW.glfwSetWindowSize(windowHandle, w, h);
+                                }
                             }
                         }
                     } catch (Throwable ignored) {
@@ -154,10 +160,9 @@ public class EarlyWindowCompat {
                 closeCurrentFmlProvider();
                 try {
                     GLFW.glfwMakeContextCurrent(0L);
-                    GLFW.glfwHideWindow(earlyHandle);
-                    GLFW.glfwDestroyWindow(earlyHandle);
                 } catch (Throwable ignored) {
                 }
+                destroyEarlyAfterShow = true;
             }
         } finally {
             restoreGlCapabilitiesSafe(previousCaps);
@@ -165,7 +170,40 @@ public class EarlyWindowCompat {
             disableFmlEarlyWindowProvider();
         }
 
+        // Reveal the already-rendered Vulkan window right on top of the early window first,
+        // then destroy the early window underneath so there is no blank gap on screen.
         showDeferredWindow();
+
+        if (destroyEarlyAfterShow && earlyHandle != 0L) {
+            try {
+                GLFW.glfwHideWindow(earlyHandle);
+                GLFW.glfwDestroyWindow(earlyHandle);
+                pollEventsOnWindowThread();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void completeEarlyProgressMeter() {
+        try {
+            Class<?> clazz = Class.forName("net.neoforged.fml.loading.ImmediateWindowHandler");
+            Field progressField = clazz.getDeclaredField("earlyProgress");
+            progressField.setAccessible(true);
+            Object progress = progressField.get(null);
+            if (progress != null) {
+                progress.getClass().getMethod("complete").invoke(progress);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> Supplier<T> createVanillaLoadingOverlaySupplier(
+            Supplier<?> minecraft,
+            Supplier<?> reload,
+            Consumer<Optional<Throwable>> listener,
+            boolean fade) {
+        return (Supplier<T>) createLoadingOverlaySupplier(new Object[]{minecraft, reload, listener, fade});
     }
 
     public static void recordHandoffBounds(int x, int y, int width, int height, boolean maximized) {
@@ -207,6 +245,10 @@ public class EarlyWindowCompat {
 
     public static boolean hasDeferredShowWindow(long handle) {
         return handle != 0L && deferredShowWindow == handle;
+    }
+
+    public static boolean hasAnyDeferredShowWindow() {
+        return deferredShowWindow != 0L;
     }
 
     public static void pollEventsOnWindowThread() {

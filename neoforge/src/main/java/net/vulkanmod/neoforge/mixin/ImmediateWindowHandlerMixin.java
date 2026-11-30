@@ -29,13 +29,16 @@ public class ImmediateWindowHandlerMixin {
         EarlyWindowCompat.invokeCurrentProviderPeriodicTick();
     }
 
-    @Inject(method = "loadingOverlay", at = @At("HEAD"))
-    private static <T> void completeDeferredHandoffBeforeLoadingOverlay(
+    @Inject(method = "loadingOverlay", at = @At("HEAD"), cancellable = true)
+    private static <T> void useVanillaLoadingOverlayDuringDeferredHandoff(
             Supplier<?> mc,
             Supplier<?> ri,
             Consumer<Optional<Throwable>> ex,
             boolean fade,
             CallbackInfoReturnable<Supplier<T>> cir) {
-        EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
+        if (EarlyWindowCompat.isDeferredEarlyWindowActive()) {
+            EarlyWindowCompat.completeEarlyProgressMeter();
+            cir.setReturnValue(EarlyWindowCompat.createVanillaLoadingOverlaySupplier(mc, ri, ex, fade));
+        }
     }
 }

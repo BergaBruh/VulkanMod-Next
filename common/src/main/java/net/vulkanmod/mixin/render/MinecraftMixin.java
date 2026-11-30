@@ -41,6 +41,9 @@ public class MinecraftMixin {
     @Shadow public boolean noRender;
     @Shadow @Final public Options options;
 
+    @Unique
+    private int vulkanmod$deferredRevealTicks = 0;
+
     @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;initRenderer(IZ)V", shift = At.Shift.AFTER))
     private void installGlCapabilitiesFallback(GameConfig gameConfig, CallbackInfo ci) {
         GlCapabilitiesFallback.install();
@@ -49,8 +52,7 @@ public class MinecraftMixin {
     @Inject(method = "<init>", at = @At(value = "RETURN"))
     private void forceGraphicsMode(GameConfig gameConfig, CallbackInfo ci) {
         clampUnsupportedGraphicsMode();
-        EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
-        EarlyWindowCompat.showDeferredWindow();
+        EarlyWindowCompat.pollEventsOnWindowThread();
     }
 
     @Unique
@@ -67,8 +69,11 @@ public class MinecraftMixin {
 
     @Inject(method = "runTick", at = @At(value = "HEAD"))
     private void resetBuffers(boolean bl, CallbackInfo ci) {
-        EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
-        EarlyWindowCompat.showDeferredWindow();
+        if ((EarlyWindowCompat.isDeferredEarlyWindowActive() || EarlyWindowCompat.hasAnyDeferredShowWindow())
+                && ++this.vulkanmod$deferredRevealTicks >= 5) {
+            EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
+            EarlyWindowCompat.showDeferredWindow();
+        }
         MinecraftBenchmarkController.onClientTick((Minecraft) (Object) this);
         clampUnsupportedGraphicsMode();
         Renderer.getInstance().preInitFrame();
@@ -93,6 +98,8 @@ public class MinecraftMixin {
     @Inject(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/Window;updateDisplay()V", shift = At.Shift.BEFORE))
     private void submitRender(boolean tick, CallbackInfo ci) {
         if (Renderer.getInstance().endFrame()) {
+            EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
+            EarlyWindowCompat.showDeferredWindow();
             MinecraftBenchmarkController.onFrameEnd((Minecraft) (Object) this);
         }
     }

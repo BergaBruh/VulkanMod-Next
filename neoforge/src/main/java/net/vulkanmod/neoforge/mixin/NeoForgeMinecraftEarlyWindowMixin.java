@@ -12,8 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class NeoForgeMinecraftEarlyWindowMixin {
 
     @Inject(method = "<init>", at = @At("RETURN"))
-    private void ensureHandoffCompletedAfterInit(GameConfig gameConfig, CallbackInfo ci) {
-        EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
-        EarlyWindowCompat.showDeferredWindow();
+    private void pumpEarlyWindowAfterInit(GameConfig gameConfig, CallbackInfo ci) {
+        EarlyWindowCompat.pollEventsOnWindowThread();
     }
 }

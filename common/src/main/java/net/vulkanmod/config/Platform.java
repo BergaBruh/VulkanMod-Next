@@ -92,11 +92,11 @@ public abstract class Platform {
     }
 
     public static boolean isWindows() {
-        return activePlat == GLFW_PLATFORM_WIN32;
+        return activePlat == GLFW_PLATFORM_WIN32 || (activePlat == GLFW_ANY_PLATFORM && SystemUtils.IS_OS_WINDOWS);
     }
 
     public static boolean isMacOS() {
-        return activePlat == GLFW_PLATFORM_COCOA;
+        return activePlat == GLFW_PLATFORM_COCOA || (activePlat == GLFW_ANY_PLATFORM && SystemUtils.IS_OS_MAC_OSX);
     }
 
     public static boolean isAndroid() {
