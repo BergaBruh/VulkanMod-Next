@@ -28,42 +28,40 @@ jobs:
         id: build
         run: |
           chmod +x gradlew
-          loader=$(sed -n 's/^mod_loader[[:space:]]*=[[:space:]]*//p' gradle.properties)
           mc=$(sed -n 's/^minecraft_version[[:space:]]*=[[:space:]]*//p' gradle.properties)
           base=$(sed -n 's/^mod_version_base[[:space:]]*=[[:space:]]*//p' gradle.properties)
           channel=$(sed -n 's/^mod_version_channel[[:space:]]*=[[:space:]]*//p' gradle.properties)
           unixtime=$(date -u +%s)
           version="${base}-${channel}-${unixtime}"
-          echo "loader=$loader" >> "$GITHUB_OUTPUT"
           echo "minecraft=$mc" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          ./gradlew assemble verifyBundledLwjgl -Pbuild_unixtime="$unixtime" --no-daemon --console=plain --max-workers=2
+          ./gradlew :neoforge:assemble :neoforge:verifyBundledLwjgl :fabric:assemble :fabric:verifyBundledLwjgl -Pbuild_unixtime="$unixtime" --no-daemon --console=plain --max-workers=2
       - name: Package release and corresponding source
         run: |
-          loader="${{ steps.build.outputs.loader }}"
           mc="${{ steps.build.outputs.minecraft }}"
           version="${{ steps.build.outputs.version }}"
           mkdir -p build/release
-          cp build/libs/*.jar build/release/
-          git archive --format=zip HEAD -o "build/release/VulkanMod-Next-${loader}-${mc}-${version}-source.zip"
+          cp neoforge/build/libs/*"${version}"*.jar build/release/
+          cp fabric/build/libs/*"${version}"*.jar build/release/
+          rm -f build/release/*-dev.jar build/release/*-dev-sources.jar
+          git archive --format=zip HEAD -o "build/release/VulkanMod-Next-multiloader-${mc}-${version}-source.zip"
           cd build/release
           sha256sum *.jar *.zip > SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: VulkanMod-Next-${{ steps.build.outputs.loader }}-${{ steps.build.outputs.minecraft }}
+          name: VulkanMod-Next-multiloader-${{ steps.build.outputs.minecraft }}
           path: build/release/
           if-no-files-found: error
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          LOADER: ${{ steps.build.outputs.loader }}
           MC_VERSION: ${{ steps.build.outputs.minecraft }}
           MOD_VERSION: ${{ steps.build.outputs.version }}
         run: |
           tag="mc-${MC_VERSION}-${GITHUB_SHA:0:7}"
           gh release create "$tag" build/release/* \
             --target "$GITHUB_SHA" \
-            --title "VulkanMod Next ${MOD_VERSION} (${LOADER} ${MC_VERSION})" \
+            --title "VulkanMod Next ${MOD_VERSION} (NeoForge + Fabric ${MC_VERSION})" \
             --notes-file .github/release-notes.txt \
             --prerelease

@@ -1,0 +1,254 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'fabric-loom'
+}
+
+version = rootProject.ext.modCoreVersion
+
+base {
+    archivesName = "${project.archives_base_name}-fabric-${project.minecraft_version}"
+}
+
+configurations {
+    commonJava {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+    commonResources {
+        canBeResolved = true
+        canBeConsumed = false
+    }
+}
+
+loom {
+    accessWidenerPath = file("src/main/resources/vulkanmod.accesswidener")
+
+    mixin {
+        defaultRefmapName.set("vulkanmod.refmap.json")
+    }
+
+    runs {
+        client {
+            client()
+            setConfigName("Fabric Client")
+            ideConfigGenerated(true)
+            runDir("run")
+            vmArg("-ea")
+            vmArg("-XX:+UseZGC")
+            vmArg("-XX:SoftMaxHeapSize=1536m")
+            property("vulkanmod.compat.externalLod", System.getProperty("vulkanmod.compat.externalLod", "experimental"))
+            property("vulkanmod.compat.externalLod.draw", System.getProperty("vulkanmod.compat.externalLod.draw", "true"))
+            property("vulkanmod.compat.externalLod.debugDraw", System.getProperty("vulkanmod.compat.externalLod.debugDraw", "false"))
+        }
+    }
+}
+
+project.ext.lwjglVersion = project.lwjgl_version
+project.ext.bundledNatives = ["natives-windows", "natives-linux", "natives-macos", "natives-macos-arm64"]
+
+def host = org.gradle.internal.os.OperatingSystem.current()
+project.ext.devNatives = host.windows ? "natives-windows"
+        : host.macOsX ? (System.getProperty("os.arch").contains("aarch64") ? "natives-macos-arm64" : "natives-macos")
+        : "natives-linux"
+
+dependencies {
+    commonJava project(path: ':common', configuration: 'commonJava')
+    commonResources project(path: ':common', configuration: 'commonResources')
+
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.layered() {
+        officialMojangMappings()
+        parchment("org.parchmentmc.data:parchment-${project.parchment_minecraft_version}:${project.parchment_mappings_version}@zip")
+    }
+
+    modImplementation "net.fabricmc:fabric-loader:${project.fabric_loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    compileOnly "io.github.llamalad7:mixinextras-fabric:${project.mixinextras_version}"
+    include "io.github.llamalad7:mixinextras-fabric:${project.mixinextras_version}"
+    compileOnly "org.apache.maven:maven-artifact:3.8.5"
+
+    implementation "org.lwjgl:lwjgl-vulkan:$lwjglVersion"
+    implementation "org.lwjgl:lwjgl-shaderc:$lwjglVersion"
+    implementation "org.lwjgl:lwjgl-vma:$lwjglVersion"
+
+    runtimeOnly "org.lwjgl:lwjgl-shaderc:$lwjglVersion:$devNatives"
+    runtimeOnly "org.lwjgl:lwjgl-vma:$lwjglVersion:$devNatives"
+
+    include("org.lwjgl:lwjgl-vulkan:$lwjglVersion") { transitive = false }
+    include("org.lwjgl:lwjgl-shaderc:$lwjglVersion") { transitive = false }
+    include("org.lwjgl:lwjgl-vma:$lwjglVersion") { transitive = false }
+    bundledNatives.each { n ->
+        include("org.lwjgl:lwjgl-shaderc:$lwjglVersion:$n") { transitive = false }
+        include("org.lwjgl:lwjgl-vma:$lwjglVersion:$n") { transitive = false }
+    }
+    include("org.lwjgl:lwjgl-vulkan:$lwjglVersion:natives-macos") { transitive = false }
+    include("org.lwjgl:lwjgl-vulkan:$lwjglVersion:natives-macos-arm64") { transitive = false }
+
+    compileOnly files(rootProject.file("libs/flywheel-neoforge-1.21.1-1.0.6.jar"))
+    compileOnly("maven.modrinth:T9PomCSv:1L6XJqnY") {
+        transitive = false
+    }
+}
+
+tasks.named('compileJava', JavaCompile) {
+    dependsOn(configurations.commonJava)
+    source(configurations.commonJava)
+}
+
+processResources {
+    dependsOn(configurations.commonResources)
+    from(configurations.commonResources) {
+        exclude 'META-INF/accesstransformer.cfg'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    inputs.property "version", rootProject.ext.resolvedModVersion
+    inputs.property "minecraft_version", project.minecraft_version
+
+    filesMatching("fabric.mod.json") {
+        expand "version": rootProject.ext.resolvedModVersion,
+               "minecraft_version": project.minecraft_version
+    }
+}
+
+java {
+    withSourcesJar()
+}
+
+tasks.named('sourcesJar', Jar) {
+    dependsOn(configurations.commonJava)
+    from(configurations.commonJava)
+    dependsOn(configurations.commonResources)
+    from(configurations.commonResources) {
+        exclude 'META-INF/accesstransformer.cfg'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+jar {
+    from(rootProject.file("LICENSE")) {
+        rename { "${it}_${project.archives_base_name}" }
+    }
+    from(rootProject.file("COPYING")) {
+        rename { "${it}_${project.archives_base_name}" }
+    }
+    from(rootProject.file("NOTICE")) {
+        rename { "${it}_${project.archives_base_name}" }
+    }
+}
+
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            artifactId = "${project.archives_base_name}-fabric"
+            from components.java
+        }
+    }
+}
+
+tasks.register('verifyBundledLwjgl') {
+    group = 'verification'
+    description = 'Verifies that the remapped Fabric production jar contains LWJGL Vulkan, natives, refmap, and accesswidener.'
+    dependsOn tasks.named('remapJar')
+
+    doLast {
+        def outputJar = tasks.named('remapJar').get().archiveFile.get().asFile
+        def requiredTopEntries = [
+                'fabric.mod.json',
+                'vulkanmod.accesswidener',
+                'vulkanmod.refmap.json',
+                'META-INF/services/net.vulkanmod.platform.PlatformHelper',
+                'META-INF/services/net.vulkanmod.platform.PlatformChunkRenderHelper'
+        ]
+        def requiredPaths = [
+                "META-INF/jars/lwjgl-vulkan-${lwjglVersion}.jar",
+                "META-INF/jars/lwjgl-vulkan-${lwjglVersion}-natives-macos.jar",
+                "META-INF/jars/lwjgl-vulkan-${lwjglVersion}-natives-macos-arm64.jar",
+                "META-INF/jars/lwjgl-shaderc-${lwjglVersion}.jar",
+                "META-INF/jars/lwjgl-shaderc-${lwjglVersion}-natives-windows.jar",
+                "META-INF/jars/lwjgl-shaderc-${lwjglVersion}-natives-linux.jar",
+                "META-INF/jars/lwjgl-shaderc-${lwjglVersion}-natives-macos.jar",
+                "META-INF/jars/lwjgl-shaderc-${lwjglVersion}-natives-macos-arm64.jar",
+                "META-INF/jars/lwjgl-vma-${lwjglVersion}.jar",
+                "META-INF/jars/lwjgl-vma-${lwjglVersion}-natives-windows.jar",
+                "META-INF/jars/lwjgl-vma-${lwjglVersion}-natives-linux.jar",
+                "META-INF/jars/lwjgl-vma-${lwjglVersion}-natives-macos.jar",
+                "META-INF/jars/lwjgl-vma-${lwjglVersion}-natives-macos-arm64.jar",
+        ].collect { it.toString() }
+
+        def outer = new java.util.zip.ZipFile(outputJar)
+        try {
+            requiredTopEntries.each { entry ->
+                if (outer.getEntry(entry) == null) {
+                    throw new GradleException("Missing required Fabric JAR entry: ${entry}")
+                }
+            }
+            requiredPaths.each { path ->
+                if (outer.getEntry(path) == null) {
+                    throw new GradleException("Missing bundled Fabric JiJ dependency: ${path}")
+                }
+            }
+
+            def modJsonEntry = outer.getEntry('fabric.mod.json')
+            def modJson = outer.getInputStream(modJsonEntry).withCloseable { stream ->
+                new groovy.json.JsonSlurper().parse(stream)
+            }
+            def declaredJars = (modJson.jars ?: []).collect { it.file } as Set
+            if (!declaredJars.containsAll(requiredPaths)) {
+                throw new GradleException("fabric.mod.json jars array does not list every bundled LWJGL artifact: ${declaredJars}")
+            }
+
+            def seenNestedIds = new HashSet<String>()
+            def verifyNestedJar = { String path, List<String> requiredEntries ->
+                temporaryDir.mkdirs()
+                def nestedFile = File.createTempFile('vulkanmod-fabric-jij-', '.jar', temporaryDir)
+                try {
+                    outer.getInputStream(outer.getEntry(path)).withCloseable { input ->
+                        nestedFile.withOutputStream { output -> output << input }
+                    }
+                    def nested = new java.util.zip.ZipFile(nestedFile)
+                    try {
+                        requiredEntries.each { entry ->
+                            if (nested.getEntry(entry) == null) {
+                                throw new GradleException("${path} is missing ${entry}")
+                            }
+                        }
+                        def nestedModJsonEntry = nested.getEntry('fabric.mod.json')
+                        if (nestedModJsonEntry == null) {
+                            throw new GradleException("${path} is missing nested fabric.mod.json")
+                        }
+                        def nestedModJson = nested.getInputStream(nestedModJsonEntry).withCloseable { s ->
+                            new groovy.json.JsonSlurper().parse(s)
+                        }
+                        String nestedId = nestedModJson.id
+                        if (!seenNestedIds.add(nestedId)) {
+                            throw new GradleException("Duplicate nested JiJ mod id '${nestedId}' found in ${path}")
+                        }
+                    } finally {
+                        nested.close()
+                    }
+                } finally {
+                    nestedFile.delete()
+                }
+            }
+
+            requiredPaths.each { path ->
+                if (path == requiredPaths[0]) {
+                    verifyNestedJar(path, ['org/lwjgl/vulkan/VK.class'])
+                } else if (path == requiredPaths[1]) {
+                    verifyNestedJar(path, ['macos/x64/org/lwjgl/vulkan/libMoltenVK.dylib'])
+                } else if (path == requiredPaths[2]) {
+                    verifyNestedJar(path, ['macos/arm64/org/lwjgl/vulkan/libMoltenVK.dylib'])
+                } else {
+                    verifyNestedJar(path, [])
+                }
+            }
+        } finally {
+            outer.close()
+        }
+
+        logger.lifecycle("Verified bundled LWJGL Vulkan, shaderc, VMA, MoltenVK, refmap, and accesswidener in ${outputJar.name}")
+    }
+}

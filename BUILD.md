@@ -22,9 +22,9 @@ This guide covers building **VulkanMod Next** from source, reproducing the GitHu
 ## Prerequisites
 
 - **Git**
-- **JDK 21** — required for Minecraft `1.21.1` and `1.21.11` (NeoForge).
+- **JDK 21** — required for Minecraft `1.21.1` (`common`, `neoforge`, `fabric`) and `1.21.11`.
 - **JDK 17** — required if you also build the `1.20.1` branch (Forge / LegacyForge).
-- **Internet access** on first build to download Gradle `8.10.2`, NeoForge/Minecraft artifacts, Parchment mappings, LWJGL `3.3.3`, and compile-only dependencies from Maven Central, NeoForged Maven, and Modrinth Maven.
+- **Internet access** on first build to download Gradle `8.10.2`, NeoForge/NeoForm/Fabric Loom/Fabric API/Minecraft artifacts, Parchment mappings, LWJGL `3.3.3`, and compile-only dependencies from Maven Central, NeoForged Maven, Fabric Maven, ParchmentMC, SpongePowered, and Modrinth Maven.
   - Note: `libs/flywheel-neoforge-1.21.1-1.0.6.jar` is already included in the repository on the `1.21.1` branch.
 
 You do **not** need a globally installed Gradle; always use the included Gradle Wrapper (`./gradlew` on Linux/macOS, `.\gradlew.bat` on Windows).
@@ -33,7 +33,7 @@ You do **not** need a globally installed Gradle; always use the included Gradle 
 
 ## Quick Build (Current Branch)
 
-Clone the repository and build the production JAR plus LWJGL verification on the default `1.21.1` NeoForge branch. If `java` is not already in your `PATH`, set `JAVA_HOME` to your JDK 21 installation first.
+Clone the repository and build both NeoForge and Fabric production JARs plus LWJGL verification on the default `1.21.1` multiloader branch (`common/`, `neoforge/`, `fabric/`). If `java` is not already in your `PATH`, set `JAVA_HOME` to your JDK 21 installation first.
 
 **Linux / macOS:**
 ```bash
@@ -41,7 +41,7 @@ git clone https://github.com/BergaBruh/VulkanMod-Next.git
 cd VulkanMod-Next
 # export JAVA_HOME="/path/to/jdk-21"   # uncomment if JDK 21 is not in PATH
 chmod +x gradlew
-./gradlew assemble verifyBundledLwjgl
+./gradlew assembleAll verifyAll
 ```
 
 **Windows (PowerShell):**
@@ -49,22 +49,34 @@ chmod +x gradlew
 git clone https://github.com/BergaBruh/VulkanMod-Next.git
 cd VulkanMod-Next
 # $env:JAVA_HOME = "C:\path\to\jdk-21" # uncomment if JDK 21 is not in PATH
-.\gradlew.bat assemble verifyBundledLwjgl
+.\gradlew.bat assembleAll verifyAll
+```
+
+To build a single loader only:
+
+```bash
+# NeoForge only
+./gradlew :neoforge:assemble :neoforge:verifyBundledLwjgl
+
+# Fabric only
+./gradlew :fabric:assemble :fabric:verifyBundledLwjgl
 ```
 
 ### What the Build Produces
 
-Artifacts are generated in `build/libs/`:
+Artifacts are generated per loader:
 
-- `VulkanMod-Next-<loader>-<mc_version>-<base>-<channel>-<unixtime>.jar` — production mod JAR for Minecraft's `mods/` folder.
-- `VulkanMod-Next-<loader>-<mc_version>-<base>-<channel>-<unixtime>-sources.jar` — Java sources JAR.
+- `neoforge/build/libs/VulkanMod-Next-neoforge-<mc_version>-<base>-<channel>-<unixtime>.jar` — NeoForge production mod JAR.
+- `neoforge/build/libs/VulkanMod-Next-neoforge-<mc_version>-<base>-<channel>-<unixtime>-sources.jar` — NeoForge + common Java sources JAR.
+- `fabric/build/libs/VulkanMod-Next-fabric-<mc_version>-<base>-<channel>-<unixtime>.jar` — Remapped Fabric production mod JAR.
+- `fabric/build/libs/VulkanMod-Next-fabric-<mc_version>-<base>-<channel>-<unixtime>-sources.jar` — Remapped Fabric + common Java sources JAR.
 
-During the `jar` task, `build.gradle`:
-1. Bundles LWJGL `3.3.3` (`lwjgl-vulkan`, `lwjgl-shaderc`, `lwjgl-vma`) and platform natives (`natives-windows`, `natives-linux`, `natives-macos`, `natives-macos-arm64`, including macOS MoltenVK) via JarJar.
-2. Strips `module-info.class` (including multi-release `META-INF/versions/*/module-info.class`) from embedded LWJGL JARs and normalizes `META-INF/jarjar/metadata.json` artifact identifiers.
-3. Includes `LICENSE`, `COPYING`, and `NOTICE` inside the JAR.
+During packaging:
+1. Both `:neoforge` and `:fabric` bundle LWJGL `3.3.3` (`lwjgl-vulkan`, `lwjgl-shaderc`, `lwjgl-vma`) and platform natives (`natives-windows`, `natives-linux`, `natives-macos`, `natives-macos-arm64`, including macOS MoltenVK) via JarJar (`neoforge`) or Fabric Jar-in-Jar (`fabric`).
+2. `:neoforge` strips `module-info.class` from embedded LWJGL JARs and normalizes `META-INF/jarjar/metadata.json` artifact identifiers; `:fabric` bundles MixinExtras alongside `vulkanmod.accesswidener` and `vulkanmod.refmap.json`.
+3. Both JARs embed `LICENSE`, `COPYING`, and `NOTICE`.
 
-The `verifyBundledLwjgl` task validates that every required LWJGL/native archive, `VK.class`, `libMoltenVK.dylib` (x64 & arm64), and `metadata.json` entry is present and free of `module-info.class`.
+The `:neoforge:verifyBundledLwjgl` and `:fabric:verifyBundledLwjgl` tasks (`verifyAll`) validate that every required LWJGL/native archive, `VK.class`, `libMoltenVK.dylib` (x64 & arm64), and loader metadata are present without duplicate embedded IDs.
 
 ---
 
@@ -75,30 +87,34 @@ Version and target metadata live in [`gradle.properties`](gradle.properties):
 ```properties
 minecraft_version=1.21.1
 neo_version=21.1.228
+neo_form_version=1.21.1-20240808.144430
 parchment_minecraft_version=1.21.1
 parchment_mappings_version=2024.11.17
 
-mod_id=vulkanmod
-mod_loader=neoforge
+fabric_loader_version=0.16.9
+fabric_api_version=0.110.0+1.21.1
+lwjgl_version=3.3.3
+mixinextras_version=0.5.3
 
+mod_id=vulkanmod
 mod_version_base=0.4.0
 mod_version_channel=alpha
 maven_group=net.rindw.vulkanmodfork
 archives_base_name=VulkanMod-Next
 ```
 
-By default, `build.gradle` computes:
-- `modCoreVersion`: `<mod_version_base>-<mod_version_channel>-<build_unixtime>` (used for the JAR filename)
-- `project.version`: `<modCoreVersion>+<minecraft_version>` (expanded into `META-INF/neoforge.mods.toml`)
+By default, root `build.gradle` computes:
+- `modCoreVersion`: `<mod_version_base>-<mod_version_channel>-<build_unixtime>` (used for JAR filenames across both `:neoforge` and `:fabric`)
+- `resolvedModVersion`: `<modCoreVersion>+<minecraft_version>` (expanded into `META-INF/neoforge.mods.toml` and `fabric.mod.json`)
 
 You can override these from the command line without editing `gradle.properties`:
 
 ```bash
-# Pin a specific UTC Unix timestamp (matches CI; updates both JAR filename and embedded version)
-./gradlew assemble verifyBundledLwjgl -Pbuild_unixtime=1764450000
+# Pin a specific UTC Unix timestamp (matches CI; updates both JAR filenames and embedded version)
+./gradlew assembleAll verifyAll -Pbuild_unixtime=1764450000
 
-# Override only project.version embedded in META-INF/neoforge.mods.toml (JAR filename still uses modCoreVersion)
-./gradlew assemble verifyBundledLwjgl -Pmod_version=0.4.0-alpha+1.21.1
+# Override only the embedded mod version in neoforge.mods.toml / fabric.mod.json (JAR filenames still use modCoreVersion)
+./gradlew assembleAll verifyAll -Pmod_version=0.4.0-alpha+1.21.1
 ```
 
 ---
@@ -116,12 +132,12 @@ The repository includes [`.github/workflows/release.yml`](.github/workflows/rele
 ### What CI Does
 
 1. Validates the Gradle wrapper and installs Microsoft OpenJDK `17` and `21`.
-2. Reads `mod_loader`, `minecraft_version`, `mod_version_base`, and `mod_version_channel` from `gradle.properties` and computes a UTC timestamp (`date -u +%s`).
+2. Reads `minecraft_version`, `mod_version_base`, and `mod_version_channel` from `gradle.properties` and computes a UTC timestamp (`date -u +%s`).
 3. Runs:
    ```bash
-   ./gradlew assemble verifyBundledLwjgl -Pbuild_unixtime="$unixtime" --no-daemon --console=plain --max-workers=2
+   ./gradlew :neoforge:assemble :neoforge:verifyBundledLwjgl :fabric:assemble :fabric:verifyBundledLwjgl -Pbuild_unixtime="$unixtime" --no-daemon --console=plain --max-workers=2
    ```
-4. Copies `build/libs/*.jar` into `build/release/`, creates a corresponding source archive via `git archive` (`VulkanMod-Next-<loader>-<mc>-<version>-source.zip`), and writes `SHA256SUMS.txt`.
+4. Copies production and sources JARs from `neoforge/build/libs/` and `fabric/build/libs/` into `build/release/` (removing unremapped `-dev.jar` / `-dev-sources.jar`), creates a corresponding source archive via `git archive` (`VulkanMod-Next-multiloader-<mc>-<version>-source.zip`), and writes `SHA256SUMS.txt`.
 5. Uploads `build/release/` as a workflow artifact and publishes a GitHub **prerelease** tagged `mc-<minecraft_version>-<short_sha>` using [`.github/release-notes.txt`](.github/release-notes.txt).
 
 ---
@@ -132,11 +148,11 @@ Because Minecraft versions differ substantially in mod loader plugins, mappings,
 
 ### Version & Branch Matrix
 
-Currently, **VulkanMod Next** actively maintains **Minecraft 1.21.1 (NeoForge)** on `main`. The `1.20.1` and `1.21.11` entries below reflect the version branches referenced by [`.github/workflows/release.yml`](.github/workflows/release.yml) from upstream (`TrulyRin/VulkanMod-Reforged`) — they do not yet carry `VulkanMod Next 0.4.0-alpha` changes, and the same multi-version workflow applies to any future version branches added to `BergaBruh/VulkanMod-Next`.
+Currently, **VulkanMod Next** actively maintains **Minecraft 1.21.1** (`common/`, `neoforge/`, `fabric/`) on `main`. The `1.20.1` and `1.21.11` entries below reflect the version branches referenced by [`.github/workflows/release.yml`](.github/workflows/release.yml) from upstream (`TrulyRin/VulkanMod-Reforged`) — they do not yet carry `VulkanMod Next` changes, and the same multi-version workflow applies to any future version branches added to `BergaBruh/VulkanMod-Next`.
 
 | Minecraft Version | Loader | Branch / Source | Required JDK | Gradle Plugin | Recommended Build Command |
 |---|---|---|---|---|---|
-| **1.21.1** *(active)* | NeoForge (`21.1.228`) | `main` (`origin`) / `1.21.1` | **Java 21** | `net.neoforged.moddev` | `./gradlew assemble verifyBundledLwjgl` |
+| **1.21.1** *(active)* | NeoForge (`21.1.228`) + Fabric (`0.16.9`) | `main` (`origin`) / `1.21.1` | **Java 21** | `net.neoforged.moddev` + `fabric-loom` | `./gradlew assembleAll verifyAll` |
 | **1.20.1** *(upstream legacy)* | Forge / LegacyForge (`1.20.1-47.1.106`) | `1.20.1` (`upstream`) | **Java 17** | `net.neoforged.moddev.legacyforge` | `./gradlew assemble` |
 | **1.21.11** *(upstream experimental)* | NeoForge (`21.11.45`) | `1.21.11` (`upstream`) | **Java 21** | `net.neoforged.moddev` | `./gradlew assemble verifyBundledLwjgl` |
 
@@ -180,11 +196,17 @@ build_branch() {
   local mc
   mc=$(sed -n 's/^minecraft_version[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '\r')
   mkdir -p "$OUT_DIR/$mc"
-  cp build/libs/*.jar "$OUT_DIR/$mc/"
+  if [ -d "neoforge/build/libs" ]; then
+    cp neoforge/build/libs/*"${UNIXTIME}"*.jar "$OUT_DIR/$mc/" 2>/dev/null || true
+    cp fabric/build/libs/*"${UNIXTIME}"*.jar "$OUT_DIR/$mc/" 2>/dev/null || true
+    rm -f "$OUT_DIR/$mc/"*-dev.jar "$OUT_DIR/$mc/"*-dev-sources.jar
+  else
+    cp build/libs/*.jar "$OUT_DIR/$mc/"
+  fi
 }
 
-# Build primary 1.21.1 NeoForge branch
-build_branch "main" "$JAVA_HOME_21" "assemble verifyBundledLwjgl"
+# Build primary 1.21.1 multiloader branch (NeoForge + Fabric)
+build_branch "main" "$JAVA_HOME_21" "assembleAll verifyAll"
 
 # Optional: build 1.20.1 (Forge) and 1.21.11 (NeoForge) if those branches are present
 # build_branch "1.20.1"  "$JAVA_HOME_17" "assemble"
@@ -221,11 +243,17 @@ function Build-Branch {
     $mc = (Select-String -Path gradle.properties -Pattern '^minecraft_version\s*=\s*(.+)$').Matches[0].Groups[1].Value.Trim()
     $targetDir = Join-Path $OutDir $mc
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-    Copy-Item "build\libs\*.jar" -Destination $targetDir -Force
+    if (Test-Path "neoforge\build\libs") {
+        Copy-Item "neoforge\build\libs\*$UnixTime*.jar" -Destination $targetDir -Force -ErrorAction SilentlyContinue
+        Copy-Item "fabric\build\libs\*$UnixTime*.jar" -Destination $targetDir -Force -ErrorAction SilentlyContinue
+        Remove-Item "$targetDir\*-dev.jar", "$targetDir\*-dev-sources.jar" -ErrorAction SilentlyContinue
+    } else {
+        Copy-Item "build\libs\*.jar" -Destination $targetDir -Force
+    }
 }
 
-# Build primary 1.21.1 NeoForge branch
-Build-Branch -Ref "main" -JavaHome $Jdk21 -Tasks @("assemble", "verifyBundledLwjgl")
+# Build primary 1.21.1 multiloader branch (NeoForge + Fabric)
+Build-Branch -Ref "main" -JavaHome $Jdk21 -Tasks @("assembleAll", "verifyAll")
 
 # Optional: build 1.20.1 (Forge) and 1.21.11 (NeoForge) if those branches are present
 # Build-Branch -Ref "1.20.1"  -JavaHome $Jdk17 -Tasks @("assemble")
@@ -245,8 +273,8 @@ If you regularly build or develop across multiple Minecraft versions, `git workt
 git worktree add ../VulkanMod-Next-1.20.1  1.20.1
 git worktree add ../VulkanMod-Next-1.21.11 1.21.11
 
-# Build 1.21.1 in the current checkout (Java 21)
-./gradlew assemble verifyBundledLwjgl
+# Build 1.21.1 (NeoForge + Fabric) in the current checkout (Java 21)
+./gradlew assembleAll verifyAll
 
 # Build 1.20.1 in its worktree (Java 17)
 (cd ../VulkanMod-Next-1.20.1 && JAVA_HOME="$JAVA_HOME_17" ./gradlew assemble)
@@ -271,33 +299,35 @@ To build against a different NeoForge `21.1.x` release or Parchment snapshot on 
 1. Edit [`gradle.properties`](gradle.properties):
    - `neo_version` (currently `21.1.228`)
    - `parchment_mappings_version` (currently `2024.11.17`)
-2. Verify that the dependency range in [`src/main/resources/META-INF/neoforge.mods.toml`](src/main/resources/META-INF/neoforge.mods.toml) (`[21.1,21.2)` for NeoForge and `[1.21.1,1.21.2)` for Minecraft) matches your target.
-3. Rebuild with `./gradlew clean assemble verifyBundledLwjgl`.
+2. Verify that the dependency range in [`neoforge/src/main/resources/META-INF/neoforge.mods.toml`](neoforge/src/main/resources/META-INF/neoforge.mods.toml) (`[21.1,21.2)` for NeoForge and `[1.21.1,1.21.2)` for Minecraft) matches your target.
+3. Rebuild with `./gradlew clean assembleAll verifyAll`.
 
 ---
 
 ## Packaging a Release Bundle Locally
 
-To match the exact layout published by GitHub Actions on the `1.21.1` branch (including the LGPL-3.0-only corresponding source archive and checksums), filter copied JARs by `$version` so older timestamped builds in `build/libs/` are not mixed into `build/release/`:
+To match the exact layout published by GitHub Actions on the `1.21.1` branch (including the LGPL-3.0-only corresponding source archive and checksums), filter copied JARs by `$version` so older timestamped builds in `*/build/libs/` are not mixed into `build/release/`:
 
-> **Note:** This snippet reads `mod_loader`, `mod_version_base`, and `mod_version_channel` from `gradle.properties` on the `VulkanMod Next` (`1.21.1`) branch. Older upstream `1.20.1` and `1.21.11` branches use a single `mod_version` key instead.
+> **Note:** This snippet reads `mod_version_base` and `mod_version_channel` from `gradle.properties` on the `VulkanMod Next` (`1.21.1`) branch. Older upstream `1.20.1` and `1.21.11` branches use a single `mod_version` key instead.
 
 **Linux / macOS:**
 ```bash
 set -euo pipefail
 
-loader=$(sed -n 's/^mod_loader[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '\r')
 mc=$(sed -n 's/^minecraft_version[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '\r')
 base=$(sed -n 's/^mod_version_base[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '\r')
 channel=$(sed -n 's/^mod_version_channel[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '\r')
 unixtime=$(date -u +%s)
 version="${base}-${channel}-${unixtime}"
 
-./gradlew assemble verifyBundledLwjgl -Pbuild_unixtime="$unixtime" --no-daemon --console=plain --max-workers=2
+./gradlew :neoforge:assemble :neoforge:verifyBundledLwjgl :fabric:assemble :fabric:verifyBundledLwjgl \
+  -Pbuild_unixtime="$unixtime" --no-daemon --console=plain --max-workers=2
 
 rm -rf build/release && mkdir -p build/release
-cp "build/libs/"*"${version}"*.jar build/release/
-git archive --format=zip HEAD -o "build/release/VulkanMod-Next-${loader}-${mc}-${version}-source.zip"
+cp neoforge/build/libs/*"${version}"*.jar build/release/
+cp fabric/build/libs/*"${version}"*.jar build/release/
+rm -f build/release/*-dev.jar build/release/*-dev-sources.jar
+git archive --format=zip HEAD -o "build/release/VulkanMod-Next-multiloader-${mc}-${version}-source.zip"
 (cd build/release && sha256sum *.jar *.zip > SHA256SUMS.txt)
 ```
 
@@ -311,14 +341,17 @@ Get-Content gradle.properties | Where-Object { $_ -match '^\s*([^#=]+?)\s*=\s*(.
 }
 $unixtime = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $version = "$($props.mod_version_base)-$($props.mod_version_channel)-$unixtime"
-$sourceZip = "build/release/VulkanMod-Next-$($props.mod_loader)-$($props.minecraft_version)-$version-source.zip"
+$sourceZip = "build/release/VulkanMod-Next-multiloader-$($props.minecraft_version)-$version-source.zip"
 
-.\gradlew.bat assemble verifyBundledLwjgl "-Pbuild_unixtime=$unixtime" --no-daemon --console=plain --max-workers=2
+.\gradlew.bat :neoforge:assemble :neoforge:verifyBundledLwjgl :fabric:assemble :fabric:verifyBundledLwjgl `
+  "-Pbuild_unixtime=$unixtime" --no-daemon --console=plain --max-workers=2
 if ($LASTEXITCODE -ne 0) { throw "Gradle build failed" }
 
 Remove-Item -Recurse -Force build\release -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force build\release | Out-Null
-Copy-Item "build\libs\*$version*.jar" build\release\
+Copy-Item "neoforge\build\libs\*$version*.jar" build\release\
+Copy-Item "fabric\build\libs\*$version*.jar" build\release\
+Remove-Item "build\release\*-dev.jar", "build\release\*-dev-sources.jar" -ErrorAction SilentlyContinue
 git archive --format=zip HEAD -o $sourceZip
 
 Get-ChildItem build\release\* -Include *.jar, *.zip | ForEach-Object {
@@ -334,16 +367,19 @@ Get-ChildItem build\release\* -Include *.jar, *.zip | ForEach-Object {
 Launch Minecraft directly from Gradle for local testing:
 
 ```bash
-# Development client (uses ZGC, -ea, and externalLod=experimental by default)
-./gradlew runClient
+# NeoForge development client (uses ZGC, -ea, and externalLod=experimental by default)
+./gradlew :neoforge:runClient
+
+# Fabric development client
+./gradlew :fabric:runClient
 
 # Override compatibility flags during testing
-./gradlew runClient -Dvulkanmod.compat.externalLod=off
-./gradlew runClient -Dvulkanmod.compat.sable.flywheel.experimental=false
+./gradlew :neoforge:runClient -Dvulkanmod.compat.externalLod=off
+./gradlew :fabric:runClient -Dvulkanmod.compat.sable.flywheel.experimental=false
 
-# Dedicated server / data generation
-./gradlew runServer
-./gradlew runData
+# Dedicated server / data generation (NeoForge)
+./gradlew :neoforge:runServer
+./gradlew :neoforge:runData
 ```
 
 ---

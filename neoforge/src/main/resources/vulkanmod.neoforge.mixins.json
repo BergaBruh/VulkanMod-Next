@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.vulkanmod.neoforge.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "net.vulkanmod.mixin.MixinPlugin",
+  "client": [
+    "ImmediateWindowHandlerMixin",
+    "CreateMainMenuScreenMixin",
+    "NeoForgeMinecraftEarlyWindowMixin",
+    "NeoForgeWindowEarlyWindowMixin",
+    "NeoForgeShaderInstanceMixin",
+    "NeoForgeSpriteInterpolationMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
