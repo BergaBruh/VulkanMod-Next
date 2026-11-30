@@ -1,6 +1,5 @@
 package net.vulkanmod.mixin.compatibility;
 
-import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.shaders.BlendMode;
 import com.mojang.blaze3d.shaders.EffectProgram;
@@ -25,15 +24,14 @@ import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -62,19 +60,28 @@ public class EffectInstanceM {
 
     private GraphicsPipeline pipeline;
 
+    @Unique
+    private String vulkanmod$vertexShaderName;
+    @Unique
+    private String vulkanmod$fragmentShaderName;
+
     @Inject(method = "<init>",
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/client/renderer/EffectInstance;updateLocations()V",
-                    shift = At.Shift.AFTER),
-            locals = LocalCapture.CAPTURE_FAILHARD
+                    shift = At.Shift.AFTER)
     )
-    private void inj(ResourceProvider resourceProvider, String string, CallbackInfo ci, ResourceLocation resourceLocation, ResourceLocation resourceLocation2, Resource resource, Reader reader, JsonObject jsonObject, String string2, String string3) {
-        createShaders(resourceProvider, string2, string3);
+    private void inj(ResourceProvider resourceProvider, String string, CallbackInfo ci) {
+        createShaders(resourceProvider, this.vulkanmod$vertexShaderName, this.vulkanmod$fragmentShaderName);
     }
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/EffectInstance;getOrCreate(Lnet/minecraft/server/packs/resources/ResourceProvider;Lcom/mojang/blaze3d/shaders/Program$Type;Ljava/lang/String;)Lcom/mojang/blaze3d/shaders/EffectProgram;"))
     private EffectProgram redirectShader(ResourceProvider resourceProvider, Program.Type type, String string) {
+        if (type == Program.Type.VERTEX) {
+            this.vulkanmod$vertexShaderName = string;
+        } else if (type == Program.Type.FRAGMENT) {
+            this.vulkanmod$fragmentShaderName = string;
+        }
         return null;
     }
 
