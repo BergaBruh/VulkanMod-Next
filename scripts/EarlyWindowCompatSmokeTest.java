@@ -1,12 +1,22 @@
 package net.vulkanmod.compat;
 
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 
 public final class EarlyWindowCompatSmokeTest {
     public interface FakeEarlyWindowProvider {
         String name();
+        String getGLVersion();
         void periodicTick();
+        boolean positionWindow(Optional<Object> monitor, IntConsumer w, IntConsumer h, IntConsumer x, IntConsumer y);
+        <T> Supplier<T> loadingOverlay(Supplier<?> mc, Supplier<?> ri, Consumer<Optional<Throwable>> ex, boolean fade);
+        void crash(String msg);
+        void close();
     }
 
     private static int checks;
@@ -94,10 +104,41 @@ public final class EarlyWindowCompatSmokeTest {
             // Window thread ticks deferred native early display and completes handoff cleanly.
             EarlyWindowCompat.pollEventsOnWindowThread();
             check(earlyTickCount.get() == 1, "window thread routes pollEvents to deferred early display ticker");
-            EarlyWindowCompat.completeDeferredEarlyWindowHandoff();
-            check(!EarlyWindowCompat.isDeferredEarlyWindowActive(), "deferred early display cleared after completion");
+
+            // Deferred provider proxy intercepts periodicTick, loadingOverlay, positionWindow, crash, and close.
+            AtomicInteger realOverlayCalls = new AtomicInteger();
+            AtomicInteger realCloseCalls = new AtomicInteger();
+            AtomicReference<String> crashMessage = new AtomicReference<>();
+            FakeEarlyWindowProvider realProvider = new FakeEarlyWindowProvider() {
+                @Override public String name() { return "fmlearlywindow"; }
+                @Override public String getGLVersion() { return "4.6"; }
+                @Override public void periodicTick() { earlyTickCount.incrementAndGet(); }
+                @Override public boolean positionWindow(Optional<Object> m, IntConsumer w, IntConsumer h, IntConsumer x, IntConsumer y) { return true; }
+                @Override public <T> Supplier<T> loadingOverlay(Supplier<?> mc, Supplier<?> ri, Consumer<Optional<Throwable>> ex, boolean fade) {
+                    realOverlayCalls.incrementAndGet();
+                    return () -> null;
+                }
+                @Override public void crash(String msg) { crashMessage.set(msg); }
+                @Override public void close() { realCloseCalls.incrementAndGet(); }
+            };
+            FakeEarlyWindowProvider deferredProxy = (FakeEarlyWindowProvider) EarlyWindowCompat.createDeferredProviderProxy(
+                    FakeEarlyWindowProvider.class, realProvider);
+            check("fmlearlywindow".equals(deferredProxy.name()), "deferred proxy preserves real provider name");
+            check("4.6".equals(deferredProxy.getGLVersion()), "deferred proxy delegates getGLVersion");
+            check(!deferredProxy.positionWindow(Optional.empty(), null, null, null, null),
+                    "deferred proxy suppresses FML positionWindow");
+            deferredProxy.periodicTick();
+            check(earlyTickCount.get() == 2, "deferred proxy periodicTick routes through tickDeferredEarlyWindow");
+            Supplier<Object> overlaySupplier = deferredProxy.loadingOverlay(() -> null, () -> null, opt -> {}, false);
+            check(overlaySupplier != null, "deferred proxy returns vanilla loading overlay supplier");
+            check(realOverlayCalls.get() == 0, "deferred proxy does not delegate loadingOverlay to NeoForgeLoadingOverlay");
+            deferredProxy.crash("boom");
+            check("boom".equals(crashMessage.get()), "deferred proxy delegates crash");
+            deferredProxy.close();
+            check(!EarlyWindowCompat.isDeferredEarlyWindowActive(), "deferred proxy close completes deferred handoff");
             check(EarlyWindowCompat.isHandoffComplete(), "handoff marked complete");
             check(showCount.get() == 1 && shownHandle.get() == 77L, "completion shows Vulkan window");
+            check(realCloseCalls.get() == 0, "null-cap test path skips native realProvider close without error");
 
             // Reset to normal deferred show window to verify showDeferredWindow idempotency and re-entrancy.
             EarlyWindowCompat.clearWindow();
