@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "vulkanmod",
+  "version": "${version}",
+  "name": "VulkanMod-Next",
+  "description": "Bring Vulkan to Minecraft!",
+  "authors": [
+    "BergaBruh"
+  ],
+  "contributors": [
+    "Rindw (TrulyRin)",
+    "xCollateral"
+  ],
+  "contact": {
+    "homepage": "https://github.com/BergaBruh/VulkanMod-Next",
+    "sources": "https://github.com/BergaBruh/VulkanMod-Next",
+    "issues": "https://github.com/BergaBruh/VulkanMod-Next/issues"
+  },
+  "license": "LGPL-3.0-only",
+  "icon": "assets/vulkanmod/Vlogo.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "net.vulkanmod.fabric.VulkanModFabric"
+    ]
+  },
+  "mixins": [
+    "vulkanmod.mixins.json",
+    "vulkanmod.fabric.mixins.json"
+  ],
+  "accessWidener": "vulkanmod.accesswidener",
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "breaks": {
+    "sodium": "*",
+    "iris": "*",
+    "optifabric": "*",
+    "immediatelyfast": "*",
+    "exordium": "*",
+    "canvas": "*"
+  }
+}

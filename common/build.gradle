@@ -1,0 +1,53 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev'
+}
+
+version = rootProject.ext.resolvedModVersion
+
+base {
+    archivesName = "${project.archives_base_name}-common-${project.minecraft_version}"
+}
+
+neoForge {
+    neoFormVersion = project.neo_form_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    accessTransformers.from("src/main/resources/META-INF/accesstransformer.cfg")
+}
+
+dependencies {
+    compileOnly "net.fabricmc:sponge-mixin:0.15.2+mixin.0.8.7"
+    compileOnly "org.ow2.asm:asm-tree:9.7.1"
+    compileOnly "io.github.llamalad7:mixinextras-common:${project.mixinextras_version}"
+    compileOnly "org.apache.maven:maven-artifact:3.8.5"
+
+    implementation "org.lwjgl:lwjgl-vulkan:${project.lwjgl_version}"
+    implementation "org.lwjgl:lwjgl-shaderc:${project.lwjgl_version}"
+    implementation "org.lwjgl:lwjgl-vma:${project.lwjgl_version}"
+
+    compileOnly files(rootProject.file("libs/flywheel-neoforge-1.21.1-1.0.6.jar"))
+    compileOnly("maven.modrinth:T9PomCSv:1L6XJqnY") {
+        transitive = false
+    }
+}
+
+configurations {
+    commonJava {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+    commonResources {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+}
+
+artifacts {
+    commonJava sourceSets.main.java.sourceDirectories.singleFile
+    commonResources sourceSets.main.resources.sourceDirectories.singleFile
+}

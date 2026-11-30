@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.vulkanmod.fabric.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "refmap": "vulkanmod.refmap.json",
+  "client": [
+    "FabricSpriteInterpolationMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

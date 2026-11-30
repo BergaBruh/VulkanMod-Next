@@ -1,6 +1,14 @@
 .gradle/
 /build/
+/common/build/
+/neoforge/build/
+/fabric/build/
+/fabric/.gradle/
+/neoforge/.gradle/
+/common/.gradle/
 run/
+/neoforge/run/
+/fabric/run/
 run-*/
 out/
 classes/
