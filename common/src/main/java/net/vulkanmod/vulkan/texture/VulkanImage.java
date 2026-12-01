@@ -9,6 +9,7 @@ import net.vulkanmod.vulkan.memory.StagingBuffer;
 import net.vulkanmod.vulkan.queue.CommandPool;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
@@ -262,10 +263,15 @@ public class VulkanImage {
     }
 
     public void uploadSubTextureAsync(int mipLevel, int width, int height, int xOffset, int yOffset, int unpackSkipRows, int unpackSkipPixels, int unpackRowLength, ByteBuffer buffer) {
-        long imageSize = buffer.limit();
+        SubTextureUploadSlice slice = SubTextureUploadSlice.resolve(
+                width, height, unpackSkipRows, unpackSkipPixels, unpackRowLength, this.formatSize, buffer.remaining()
+        );
+        if (slice == null) {
+            return;
+        }
 
         if (net.vulkanmod.compat.observer.CompatProfiler.ENABLED) {
-            net.vulkanmod.compat.observer.CompatProfiler.textureUploadBytes += imageSize;
+            net.vulkanmod.compat.observer.CompatProfiler.textureUploadBytes += slice.uploadBytes();
         }
 
         CommandPool.CommandBuffer commandBuffer = DeviceManager.getGraphicsQueue().getCommandBuffer();
@@ -276,10 +282,18 @@ public class VulkanImage {
         StagingBuffer stagingBuffer = Vulkan.getStagingBuffer();
         stagingBuffer.align(this.formatSize);
 
-        stagingBuffer.copyBuffer((int) imageSize, buffer);
+        long copyBufferOffset;
+        if (slice.packSubRegion()) {
+            long srcAddress = MemoryUtil.memAddress(buffer) + slice.srcByteOffset();
+            stagingBuffer.copyStrided(srcAddress, slice.rowBytes(), slice.srcRowStride(), slice.rowCount());
+            copyBufferOffset = stagingBuffer.getOffset();
+        } else {
+            stagingBuffer.copyBuffer((int) slice.uploadBytes(), buffer);
+            copyBufferOffset = stagingBuffer.getOffset() + slice.fallbackCopyOffset();
+        }
 
         ImageUtil.copyBufferToImageCmd(commandBuffer.getHandle(), stagingBuffer.getId(), id, mipLevel, width, height, xOffset, yOffset,
-                (int) (stagingBuffer.getOffset() + (unpackRowLength * unpackSkipRows + unpackSkipPixels) * this.formatSize), unpackRowLength, height);
+                copyBufferOffset, slice.bufferRowLength(), height);
         if (xOffset == 0 && yOffset == 0 && width == Math.max(1, this.width >> mipLevel)
                 && height == Math.max(1, this.height >> mipLevel)) {
             int bit = 1 << mipLevel;

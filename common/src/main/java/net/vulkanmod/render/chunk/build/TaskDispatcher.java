@@ -286,7 +286,7 @@ public class TaskDispatcher {
                 ? AdaptiveChunkUploadBudget.uploadByteBudget()
                 : ChunkSchedulingPolicy.fixedUploadByteBudget();
         StagingBuffer stagingBuffer = Vulkan.getStagingBuffer();
-        long uploadStartBytes = stagingBuffer.getUsedBytes();
+        long uploadStartBytes = stagingBuffer.getFrameUploadedBytes();
 
         while(completedUpdatesThisFrame < maxUploadsPerFrame) {
             if (this.activeCompileResult == null) {
@@ -343,12 +343,12 @@ public class TaskDispatcher {
 
             if (uploadStepsThisFrame > 0
                     && (System.nanoTime() - uploadStartNanos >= uploadTimeBudgetNanos
-                    || stagingBuffer.getUsedBytes() - uploadStartBytes >= uploadByteBudget)) {
+                    || stagingBuffer.getFrameUploadedBytes() - uploadStartBytes >= uploadByteBudget)) {
                 break;
             }
         }
 
-        long stagedBytes = stagingBuffer.getUsedBytes() - uploadStartBytes;
+        long stagedBytes = stagingBuffer.getFrameUploadedBytes() - uploadStartBytes;
         int pendingAfter = this.compileResults.size() + (this.activeCompileResult == null ? 0 : 1);
         this.performedUploadWorkLastUpdate = uploadStepsThisFrame > 0;
         ChunkFrameDiagnostics.recordUploads(completedUpdatesThisFrame, stagedBytes, pendingAfter);

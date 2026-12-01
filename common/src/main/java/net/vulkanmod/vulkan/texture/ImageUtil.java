@@ -25,7 +25,7 @@ import static org.lwjgl.vulkan.VK10.*;
 public abstract class ImageUtil {
     private static volatile ReadbackLease terminalReadback;
 
-    public static void copyBufferToImageCmd(VkCommandBuffer commandBuffer, long buffer, long image, int mipLevel, int width, int height, int xOffset, int yOffset, int bufferOffset, int bufferRowLenght, int bufferImageHeight) {
+    public static void copyBufferToImageCmd(VkCommandBuffer commandBuffer, long buffer, long image, int mipLevel, int width, int height, int xOffset, int yOffset, long bufferOffset, int bufferRowLenght, int bufferImageHeight) {
 
         try (MemoryStack stack = stackPush()) {
 
