@@ -23,11 +23,6 @@ public class GL12M {
     }
 
     @Overwrite(remap = false)
-    public static void glDrawRangeElements(@NativeType("GLenum") int mode, @NativeType("GLuint") int start, @NativeType("GLuint") int end, @NativeType("GLsizei") int count, @NativeType("GLenum") int type, @NativeType("void const *") ByteBuffer indices) {
-        GlDrawContract.drawElements(mode, count, type, 0L);
-    }
-
-    @Overwrite(remap = false)
     public static void glDrawRangeElements(@NativeType("GLenum") int mode, @NativeType("GLuint") int start, @NativeType("GLuint") int end, @NativeType("GLenum") int type, @NativeType("void const *") ByteBuffer indices) {
         GlDrawContract.drawElements(mode, indices != null ? indices.remaining() : 0, type, 0L);
     }

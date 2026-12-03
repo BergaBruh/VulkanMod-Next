@@ -1,5 +1,6 @@
 package net.vulkanmod.mixin.compatibility.gl;
 
+import net.vulkanmod.gl.GlProgramPipeline;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.gl.GlVertexArray;
 import org.lwjgl.opengl.GL41C;
@@ -9,59 +10,6 @@ import org.spongepowered.asm.mixin.Overwrite;
 
 @Mixin(GL41C.class)
 public class GL41M {
-    private static final java.util.Set<Integer> PROGRAM_PIPELINES = new java.util.HashSet<>();
-    private static int vulkanmod$nextProgramPipeline = 1;
-
-    private static int vulkanmod$genProgramPipeline() {
-        int id = vulkanmod$nextProgramPipeline++;
-        PROGRAM_PIPELINES.add(id);
-        return id;
-    }
-
-    private static void vulkanmod$genProgramPipelines(int[] ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int i = 0; i < ids.length; i++) {
-            ids[i] = vulkanmod$genProgramPipeline();
-        }
-    }
-
-    private static void vulkanmod$genProgramPipelines(java.nio.IntBuffer ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int i = ids.position(); i < ids.limit(); i++) {
-            ids.put(i, vulkanmod$genProgramPipeline());
-        }
-    }
-
-    private static void vulkanmod$deleteProgramPipelines(int id) {
-        PROGRAM_PIPELINES.remove(id);
-    }
-
-    private static void vulkanmod$deleteProgramPipelines(int[] ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int id : ids) {
-            PROGRAM_PIPELINES.remove(id);
-        }
-    }
-
-    private static void vulkanmod$deleteProgramPipelines(java.nio.IntBuffer ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int i = ids.position(); i < ids.limit(); i++) {
-            PROGRAM_PIPELINES.remove(ids.get(i));
-        }
-    }
-
     private static void vulkanmod$putZero(int[] values) {
         if (values != null && values.length > 0) {
             values[0] = 0;
@@ -140,17 +88,17 @@ public class GL41M {
 
     @Overwrite(remap = false)
     public static void glDeleteProgramPipelines(int[] p0) {
-        vulkanmod$deleteProgramPipelines(p0);
+        GlProgramPipeline.deleteProgramPipelines(p0);
     }
 
     @Overwrite(remap = false)
     public static void glDeleteProgramPipelines(int p0) {
-        vulkanmod$deleteProgramPipelines(p0);
+        GlProgramPipeline.deleteProgramPipeline(p0);
     }
 
     @Overwrite(remap = false)
     public static void glDeleteProgramPipelines(java.nio.IntBuffer p0) {
-        vulkanmod$deleteProgramPipelines(p0);
+        GlProgramPipeline.deleteProgramPipelines(p0);
     }
 
     @Overwrite(remap = false)
@@ -167,17 +115,17 @@ public class GL41M {
 
     @Overwrite(remap = false)
     public static int glGenProgramPipelines() {
-        return vulkanmod$genProgramPipeline();
+        return GlProgramPipeline.genProgramPipeline();
     }
 
     @Overwrite(remap = false)
     public static void glGenProgramPipelines(int[] p0) {
-        vulkanmod$genProgramPipelines(p0);
+        GlProgramPipeline.genProgramPipelines(p0);
     }
 
     @Overwrite(remap = false)
     public static void glGenProgramPipelines(java.nio.IntBuffer p0) {
-        vulkanmod$genProgramPipelines(p0);
+        GlProgramPipeline.genProgramPipelines(p0);
     }
 
     @Overwrite(remap = false)
@@ -291,7 +239,7 @@ public class GL41M {
 
     @Overwrite(remap = false)
     public static boolean glIsProgramPipeline(int p0) {
-        return PROGRAM_PIPELINES.contains(p0);
+        return GlProgramPipeline.isProgramPipeline(p0);
     }
 
     @Overwrite(remap = false)

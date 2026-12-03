@@ -14,7 +14,7 @@ import java.nio.IntBuffer;
 
 @Mixin(ARBDirectStateAccess.class)
 public class ARBDirectStateAccessM {
-    private static final int GL_FRAMEBUFFER_COMPLETE = 0x8CE5;
+    private static final int GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
 
     @Overwrite(remap = false)
     public static int glCreateFramebuffers() {

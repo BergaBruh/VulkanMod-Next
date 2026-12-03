@@ -11,6 +11,7 @@ import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.gl.GlBuffer;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.gl.GlProgram;
+import net.vulkanmod.gl.GlProgramPipeline;
 import net.vulkanmod.gl.GlProgramQueries;
 import net.vulkanmod.gl.GlQuery;
 import net.vulkanmod.gl.GlReadPixels;
@@ -18,9 +19,8 @@ import net.vulkanmod.gl.GlRenderbuffer;
 import net.vulkanmod.gl.GlSampler;
 import net.vulkanmod.gl.GlSync;
 import net.vulkanmod.gl.GlTexture;
+import net.vulkanmod.gl.GlTransformFeedback;
 import net.vulkanmod.gl.GlVertexArray;
-import net.vulkanmod.mixin.compatibility.gl.GL40M;
-import net.vulkanmod.mixin.compatibility.gl.GL41M;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
@@ -1872,10 +1872,10 @@ public final class GlFunctionRegistry {
     }
 
     private static void registerModernControlPlane() {
-        fn("glGenTransformFeedbacks", "V:ip", (ret, args) -> genLoop(args, GL40M::glGenTransformFeedbacks));
-        fn("glDeleteTransformFeedbacks", "V:ip", (ret, args) -> deleteLoop(args, GL40M::glDeleteTransformFeedbacks));
-        fn("glBindTransformFeedback", "V:ii", (ret, args) -> GL40M.glBindTransformFeedback(argI(args, 0), argI(args, 1)));
-        fn("glIsTransformFeedback", "I:i", (ret, args) -> retI(ret, GL40M.glIsTransformFeedback(argI(args, 0)) ? 1 : 0));
+        fn("glGenTransformFeedbacks", "V:ip", (ret, args) -> genLoop(args, GlTransformFeedback::genTransformFeedback));
+        fn("glDeleteTransformFeedbacks", "V:ip", (ret, args) -> deleteLoop(args, GlTransformFeedback::deleteTransformFeedback));
+        fn("glBindTransformFeedback", "V:ii", (ret, args) -> GlTransformFeedback.bindTransformFeedback(argI(args, 0), argI(args, 1)));
+        fn("glIsTransformFeedback", "I:i", (ret, args) -> retI(ret, GlTransformFeedback.isTransformFeedback(argI(args, 0)) ? 1 : 0));
         noop("glPauseTransformFeedback", "V:");
         noop("glResumeTransformFeedback", "V:");
         noop("glDrawTransformFeedback", "V:ii");
@@ -1901,10 +1901,10 @@ public final class GlFunctionRegistry {
         fn("glGetActiveSubroutineName", "V:iiiipp", (ret, args) ->
                 writeOutString("", argI(args, 3), argP(args, 4), argP(args, 5)));
 
-        fn("glGenProgramPipelines", "V:ip", (ret, args) -> genLoop(args, GL41M::glGenProgramPipelines));
-        fn("glDeleteProgramPipelines", "V:ip", (ret, args) -> deleteLoop(args, GL41M::glDeleteProgramPipelines));
+        fn("glGenProgramPipelines", "V:ip", (ret, args) -> genLoop(args, GlProgramPipeline::genProgramPipeline));
+        fn("glDeleteProgramPipelines", "V:ip", (ret, args) -> deleteLoop(args, GlProgramPipeline::deleteProgramPipeline));
         noop("glBindProgramPipeline", "V:i");
-        fn("glIsProgramPipeline", "I:i", (ret, args) -> retI(ret, GL41M.glIsProgramPipeline(argI(args, 0)) ? 1 : 0));
+        fn("glIsProgramPipeline", "I:i", (ret, args) -> retI(ret, GlProgramPipeline.isProgramPipeline(argI(args, 0)) ? 1 : 0));
         noop("glUseProgramStages", "V:iii");
         noop("glActiveShaderProgram", "V:ii");
         noop("glValidateProgramPipeline", "V:i");
@@ -2017,8 +2017,8 @@ public final class GlFunctionRegistry {
                 MemoryUtil.memPutInt(ptr + 4L * i, GlQuery.genQueries());
             }
         });
-        fn("glCreateProgramPipelines", "V:ip", (ret, args) -> genLoop(args, GL41M::glGenProgramPipelines));
-        fn("glCreateTransformFeedbacks", "V:ip", (ret, args) -> genLoop(args, GL40M::glGenTransformFeedbacks));
+        fn("glCreateProgramPipelines", "V:ip", (ret, args) -> genLoop(args, GlProgramPipeline::genProgramPipeline));
+        fn("glCreateTransformFeedbacks", "V:ip", (ret, args) -> genLoop(args, GlTransformFeedback::genTransformFeedback));
 
         fn("glNamedBufferData", "V:ilpi", (ret, args) -> {
             int buffer = argI(args, 0);

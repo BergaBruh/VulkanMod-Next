@@ -1,6 +1,7 @@
 package net.vulkanmod.mixin.compatibility.gl;
 
 import net.vulkanmod.compat.gl.GlPatchState;
+import net.vulkanmod.gl.GlTransformFeedback;
 import net.vulkanmod.vulkan.VRenderSystem;
 import org.lwjgl.opengl.GL40C;
 import org.lwjgl.system.NativeType;
@@ -11,20 +12,9 @@ import java.nio.ByteBuffer;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
-import java.util.HashSet;
-import java.util.Set;
 
 @Mixin(GL40C.class)
 public class GL40M {
-    private static final Set<Integer> TRANSFORM_FEEDBACKS = new HashSet<>();
-    private static int vulkanmod$nextTransformFeedback = 1;
-
-    private static int vulkanmod$genTransformFeedback() {
-        int id = vulkanmod$nextTransformFeedback++;
-        TRANSFORM_FEEDBACKS.add(id);
-        return id;
-    }
-
     private static void vulkanmod$putZero(IntBuffer buffer) {
         if (buffer != null && buffer.remaining() > 0) {
             buffer.put(buffer.position(), 0);
@@ -122,68 +112,42 @@ public class GL40M {
 
     @Overwrite(remap = false)
     public static void glBindTransformFeedback(@NativeType("GLenum") int target, @NativeType("GLuint") int id) {
-        if (id != 0) {
-            TRANSFORM_FEEDBACKS.add(id);
-        }
+        GlTransformFeedback.bindTransformFeedback(target, id);
     }
 
     @Overwrite(remap = false)
     public static void glDeleteTransformFeedbacks(@NativeType("GLuint") int id) {
-        TRANSFORM_FEEDBACKS.remove(id);
+        GlTransformFeedback.deleteTransformFeedback(id);
     }
 
     @Overwrite(remap = false)
     public static void glDeleteTransformFeedbacks(@NativeType("GLuint const *") IntBuffer ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int i = ids.position(); i < ids.limit(); i++) {
-            TRANSFORM_FEEDBACKS.remove(ids.get(i));
-        }
+        GlTransformFeedback.deleteTransformFeedbacks(ids);
     }
 
     @Overwrite(remap = false)
     public static void glDeleteTransformFeedbacks(@NativeType("GLuint const *") int[] ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int id : ids) {
-            TRANSFORM_FEEDBACKS.remove(id);
-        }
+        GlTransformFeedback.deleteTransformFeedbacks(ids);
     }
 
     @Overwrite(remap = false)
     public static int glGenTransformFeedbacks() {
-        return vulkanmod$genTransformFeedback();
+        return GlTransformFeedback.genTransformFeedback();
     }
 
     @Overwrite(remap = false)
     public static void glGenTransformFeedbacks(@NativeType("GLuint *") IntBuffer ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int i = ids.position(); i < ids.limit(); i++) {
-            ids.put(i, vulkanmod$genTransformFeedback());
-        }
+        GlTransformFeedback.genTransformFeedbacks(ids);
     }
 
     @Overwrite(remap = false)
     public static void glGenTransformFeedbacks(@NativeType("GLuint *") int[] ids) {
-        if (ids == null) {
-            return;
-        }
-
-        for (int i = 0; i < ids.length; i++) {
-            ids[i] = vulkanmod$genTransformFeedback();
-        }
+        GlTransformFeedback.genTransformFeedbacks(ids);
     }
 
     @Overwrite(remap = false)
     public static boolean glIsTransformFeedback(@NativeType("GLuint") int id) {
-        return TRANSFORM_FEEDBACKS.contains(id);
+        return GlTransformFeedback.isTransformFeedback(id);
     }
 
     @Overwrite(remap = false)
