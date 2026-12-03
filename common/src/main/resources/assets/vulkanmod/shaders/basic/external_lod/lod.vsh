@@ -2,19 +2,29 @@
 
 layout (binding = 0) uniform ExternalLodUniforms {
     mat4 ExternalLodCombinedMatrix;
-    vec4 ExternalLodModelOffsetAndYOffset;
     vec4 ExternalLodRenderParams;
+    vec4 ExternalLodFogColor;
+    vec4 ExternalLodFogParams;
+    vec4 ExternalLodFogConfig;
+    vec4 ExternalLodHeightFogParams;
+    vec4 ExternalLodHeightFogConfig;
+    vec4 ExternalLodNoiseParams;
+};
+
+layout (push_constant) uniform ExternalLodPushConstants {
+    vec4 ExternalLodModelOffsetAndYOffset;
 };
 
 layout (binding = 1) uniform sampler2D uLightMap;
 
 layout (location = 0) in uvec4 Position;
 layout (location = 1) in vec4 Color;
-layout (location = 2) in vec4 Padding;
+layout (location = 2) in uvec4 IrisData;
 
 layout (location = 0) out vec4 vertexColor;
 layout (location = 1) out vec3 vertexWorldPos;
-layout (location = 2) out vec4 vertexPackedPos;
+layout (location = 2) out vec4 vertexLocalPosAndWorldY;
+layout (location = 3) flat out uvec2 vertexNormalAndTile;
 
 void main() {
     vec3 modelOffset = ExternalLodModelOffsetAndYOffset.xyz;
@@ -22,10 +32,10 @@ void main() {
     float microOffset = ExternalLodRenderParams.x;
     int flags = int(ExternalLodRenderParams.z + 0.5);
     bool isWhiteWorld = (flags & 1) != 0;
-    bool isReverseZ = (flags & 2) != 0;
+    bool clipDepthZeroToOne = (flags & 2) != 0;
 
-    vertexPackedPos = vec4(Position);
-    vertexWorldPos = vec3(Position.xyz) + modelOffset;
+    vec3 localPos = vec3(Position.xyz);
+    vertexWorldPos = localPos + modelOffset;
 
     uint meta = Position.w;
     uint micro = (meta & 0xFF00u) >> 8u;
@@ -37,16 +47,19 @@ void main() {
 
     vertexWorldPos.x += mx;
     vertexWorldPos.z += mz;
+    vertexLocalPosAndWorldY = vec4(localPos, localPos.y + worldYOffset);
+    vertexNormalAndTile = uvec2(IrisData.y, IrisData.z | (IrisData.w << 8u));
 
     uint lights = meta & 0xFFu;
-    uint skyLight = lights & 15u;
-    uint blockLight = lights >> 4u;
-    vec4 lightMapColor = vec4(texelFetch(uLightMap, ivec2(int(blockLight), int(skyLight)), 0).rgb, 1.0);
+    int skyLight = clamp(int(lights & 15u), 0, 15);
+    int blockLight = clamp(int(lights >> 4u), 0, 15);
+    vec4 lightMapColor = vec4(texelFetch(uLightMap, ivec2(blockLight, skyLight), 0).rgb, 1.0);
 
     vertexColor = isWhiteWorld ? lightMapColor : Color * lightMapColor;
 
     vec4 clip = ExternalLodCombinedMatrix * vec4(vertexWorldPos, 1.0);
-    float zForward = isReverseZ ? (clip.w - clip.z) * 0.5 : (clip.z + clip.w) * 0.5;
-    clip.z = 0.99990 * clip.w + 0.000095 * zForward;
+    if (!clipDepthZeroToOne) {
+        clip.z = (clip.z + clip.w) * 0.5;
+    }
     gl_Position = clip;
 }

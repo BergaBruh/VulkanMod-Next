@@ -25,11 +25,10 @@ import org.spongepowered.asm.mixin.injection.Coerce;
 public abstract class VanillaSubLevelRenderDispatcherMixin {
     @Unique
     private static void vulkanmod$rebindMainTargetAfterExternalLod() {
-        if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
-                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
-            if (GlFramebuffer.getBoundId() != 0) {
-                GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-            }
+        if (ExternalRenderPathSupport.shouldDrawExternalLodBridge()
+                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)
+                && GlFramebuffer.getBoundId() != 0) {
+            GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             if (VRenderSystem.clearDepthValue != 1.0f) {
                 VRenderSystem.clearDepth(1.0);
             }

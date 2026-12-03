@@ -404,8 +404,10 @@ public class ShaderInstanceM implements ShaderMixed, ShaderInstanceCreateAccess 
 
     @Inject(method = "apply", at = @At("HEAD"), cancellable = true)
     public void apply(CallbackInfo ci) {
+        if (!VeilShaderProgramAccess.isWrapper(this)) {
+            GlProgram.useProgram(0);
+        }
         ci.cancel();
-
     }
 
     @Inject(method = "clear", at = @At("HEAD"), cancellable = true)

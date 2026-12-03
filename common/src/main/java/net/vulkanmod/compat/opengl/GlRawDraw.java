@@ -2,6 +2,7 @@ package net.vulkanmod.compat.opengl;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.vulkanmod.gl.GlFramebuffer;
+import net.vulkanmod.gl.GlProgram;
 import net.vulkanmod.interfaces.ShaderMixed;
 import net.vulkanmod.vulkan.PreparedDraw;
 import net.vulkanmod.vulkan.Renderer;
@@ -17,6 +18,7 @@ public final class GlRawDraw {
     private GlRawDraw() {}
 
     public static boolean drawArrays(int mode, int first, int count) {
+        if (GlProgram.currentProgramId() != 0) return false;
         if (!supportedMode(mode)) return false;
         if (first < 0 || count < 0) throw new IllegalArgumentException("Negative raw vertex range");
         if (count == 0) return true;
@@ -27,6 +29,7 @@ public final class GlRawDraw {
     }
 
     public static boolean drawElements(int mode, int count, int type, long indexByteOffset) {
+        if (GlProgram.currentProgramId() != 0) return false;
         if (!supportedMode(mode)) return false;
         if (count < 0 || indexByteOffset < 0) throw new IllegalArgumentException("Negative raw index range");
         if (type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT) return false;

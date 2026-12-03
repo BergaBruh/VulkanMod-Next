@@ -5,7 +5,9 @@ import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import net.vulkanmod.compat.gl.GlIntegerState;
 import net.vulkanmod.vulkan.util.MappedBuffer;
 import net.vulkanmod.vulkan.shader.parser.LevititeShaderConverter;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -292,8 +294,10 @@ public final class GlProgram {
             if (target.type == GL20.GL_SAMPLER_2D && (value < 0
                     || value >= GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS))) return;
             target.value.floats[target.offset] = value;
-            target.value.ints[target.offset] = value;
-            target.value.syncMapped();
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = value;
+            }
+            target.value.markWrittenAndSync();
         }
     }
 
@@ -301,7 +305,7 @@ public final class GlProgram {
         UniformLocation target = prepareWrite(location, GL20.GL_FLOAT, 1, 1);
         if (target != null) {
             target.value.floats[target.offset] = value;
-            target.value.syncMapped();
+            target.value.markWrittenAndSync();
         }
     }
 
@@ -310,7 +314,7 @@ public final class GlProgram {
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
-            target.value.syncMapped();
+            target.value.markWrittenAndSync();
         }
     }
 
@@ -320,7 +324,20 @@ public final class GlProgram {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
             target.value.floats[target.offset + 2] = z;
-            target.value.syncMapped();
+            target.value.markWrittenAndSync();
+        }
+    }
+
+    public static void uniform2i(int location, int x, int y) {
+        UniformLocation target = prepareWrite(location, GL20.GL_INT_VEC2, 2, 1);
+        if (target != null) {
+            target.value.floats[target.offset] = x;
+            target.value.floats[target.offset + 1] = y;
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = x;
+                target.value.ints[target.offset + 1] = y;
+            }
+            target.value.markWrittenAndSync();
         }
     }
 
@@ -330,11 +347,209 @@ public final class GlProgram {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
             target.value.floats[target.offset + 2] = z;
-            target.value.ints[target.offset] = x;
-            target.value.ints[target.offset + 1] = y;
-            target.value.ints[target.offset + 2] = z;
-            target.value.syncMapped();
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = x;
+                target.value.ints[target.offset + 1] = y;
+                target.value.ints[target.offset + 2] = z;
+            }
+            target.value.markWrittenAndSync();
         }
+    }
+
+    public static void uniform4i(int location, int x, int y, int z, int w) {
+        UniformLocation target = prepareWrite(location, GL20.GL_INT_VEC4, 4, 1);
+        if (target != null) {
+            target.value.floats[target.offset] = x;
+            target.value.floats[target.offset + 1] = y;
+            target.value.floats[target.offset + 2] = z;
+            target.value.floats[target.offset + 3] = w;
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = x;
+                target.value.ints[target.offset + 1] = y;
+                target.value.ints[target.offset + 2] = z;
+                target.value.ints[target.offset + 3] = w;
+            }
+            target.value.markWrittenAndSync();
+        }
+    }
+
+    public static void uniform1ui(int location, int v0) {
+        UniformLocation target = prepareWrite(location, GL11.GL_UNSIGNED_INT, 1, 1);
+        if (target != null) {
+            target.value.floats[target.offset] = (float) Integer.toUnsignedLong(v0);
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = v0;
+            }
+            target.value.markWrittenAndSync();
+        }
+    }
+
+    public static void uniform2ui(int location, int x, int y) {
+        UniformLocation target = prepareWrite(location, GL30.GL_UNSIGNED_INT_VEC2, 2, 1);
+        if (target != null) {
+            target.value.floats[target.offset] = (float) Integer.toUnsignedLong(x);
+            target.value.floats[target.offset + 1] = (float) Integer.toUnsignedLong(y);
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = x;
+                target.value.ints[target.offset + 1] = y;
+            }
+            target.value.markWrittenAndSync();
+        }
+    }
+
+    public static void uniform3ui(int location, int x, int y, int z) {
+        UniformLocation target = prepareWrite(location, GL30.GL_UNSIGNED_INT_VEC3, 3, 1);
+        if (target != null) {
+            target.value.floats[target.offset] = (float) Integer.toUnsignedLong(x);
+            target.value.floats[target.offset + 1] = (float) Integer.toUnsignedLong(y);
+            target.value.floats[target.offset + 2] = (float) Integer.toUnsignedLong(z);
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = x;
+                target.value.ints[target.offset + 1] = y;
+                target.value.ints[target.offset + 2] = z;
+            }
+            target.value.markWrittenAndSync();
+        }
+    }
+
+    public static void uniform4ui(int location, int x, int y, int z, int w) {
+        UniformLocation target = prepareWrite(location, GL30.GL_UNSIGNED_INT_VEC4, 4, 1);
+        if (target != null) {
+            target.value.floats[target.offset] = (float) Integer.toUnsignedLong(x);
+            target.value.floats[target.offset + 1] = (float) Integer.toUnsignedLong(y);
+            target.value.floats[target.offset + 2] = (float) Integer.toUnsignedLong(z);
+            target.value.floats[target.offset + 3] = (float) Integer.toUnsignedLong(w);
+            if (target.value.ints != null) {
+                target.value.ints[target.offset] = x;
+                target.value.ints[target.offset + 1] = y;
+                target.value.ints[target.offset + 2] = z;
+                target.value.ints[target.offset + 3] = w;
+            }
+            target.value.markWrittenAndSync();
+        }
+    }
+
+    public static void uniformiv(int location, int components, IntBuffer value) {
+        uniformIntVector(location, components, false, value);
+    }
+
+    public static void uniformiv(int location, int components, int[] value) {
+        uniformIntVector(location, components, false, value);
+    }
+
+    public static void uniformiv(int location, int components, int count, long value) {
+        uniformIntVector(location, components, false, count, value);
+    }
+
+    public static void uniformuiv(int location, int components, IntBuffer value) {
+        uniformIntVector(location, components, true, value);
+    }
+
+    public static void uniformuiv(int location, int components, int[] value) {
+        uniformIntVector(location, components, true, value);
+    }
+
+    public static void uniformuiv(int location, int components, int count, long value) {
+        uniformIntVector(location, components, true, count, value);
+    }
+
+    private static void uniformIntVector(int location, int components, boolean unsigned, IntBuffer value) {
+        if (value == null || components < 1 || components > 4) return;
+        int elementCount = value.remaining() / components;
+        if (elementCount <= 0) return;
+        UniformLocation target = prepareWrite(location, intUniformType(components, unsigned), components, elementCount);
+        if (target == null) return;
+        int totalInts = target.writeCount(elementCount) * components;
+        int base = value.position();
+        if (target.type == GL20.GL_SAMPLER_2D) {
+            int maxUnits = GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            for (int i = 0; i < totalInts; i++) {
+                int v = value.get(base + i);
+                if (v < 0 || v >= maxUnits) return;
+            }
+        }
+        for (int i = 0; i < totalInts; i++) {
+            int v = value.get(base + i);
+            target.value.floats[target.offset + i] = unsigned ? (float) Integer.toUnsignedLong(v) : v;
+            if (target.value.ints != null) {
+                target.value.ints[target.offset + i] = v;
+            }
+        }
+        target.value.markWrittenAndSync();
+    }
+
+    private static void uniformIntVector(int location, int components, boolean unsigned, int[] value) {
+        if (value == null || components < 1 || components > 4) return;
+        int elementCount = value.length / components;
+        if (elementCount <= 0) return;
+        UniformLocation target = prepareWrite(location, intUniformType(components, unsigned), components, elementCount);
+        if (target == null) return;
+        int totalInts = target.writeCount(elementCount) * components;
+        if (target.type == GL20.GL_SAMPLER_2D) {
+            int maxUnits = GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            for (int i = 0; i < totalInts; i++) {
+                int v = value[i];
+                if (v < 0 || v >= maxUnits) return;
+            }
+        }
+        for (int i = 0; i < totalInts; i++) {
+            int v = value[i];
+            target.value.floats[target.offset + i] = unsigned ? (float) Integer.toUnsignedLong(v) : v;
+            if (target.value.ints != null) {
+                target.value.ints[target.offset + i] = v;
+            }
+        }
+        target.value.markWrittenAndSync();
+    }
+
+    private static void uniformIntVector(int location, int components, boolean unsigned, int count, long value) {
+        if (value == 0 || count <= 0 || components < 1 || components > 4 || count > Integer.MAX_VALUE / components) return;
+        UniformLocation target = prepareWrite(location, intUniformType(components, unsigned), components, count);
+        if (target == null) return;
+        int totalInts = target.writeCount(count) * components;
+        if (target.type == GL20.GL_SAMPLER_2D) {
+            int maxUnits = GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            for (int i = 0; i < totalInts; i++) {
+                int v = MemoryUtil.memGetInt(value + (long) i * Integer.BYTES);
+                if (v < 0 || v >= maxUnits) return;
+            }
+        }
+        for (int i = 0; i < totalInts; i++) {
+            int v = MemoryUtil.memGetInt(value + (long) i * Integer.BYTES);
+            target.value.floats[target.offset + i] = unsigned ? (float) Integer.toUnsignedLong(v) : v;
+            if (target.value.ints != null) {
+                target.value.ints[target.offset + i] = v;
+            }
+        }
+        target.value.markWrittenAndSync();
+    }
+
+    private static int intUniformType(int components, boolean unsigned) {
+        if (unsigned) {
+            return switch (components) {
+                case 1 -> GL11.GL_UNSIGNED_INT;
+                case 2 -> GL30.GL_UNSIGNED_INT_VEC2;
+                case 3 -> GL30.GL_UNSIGNED_INT_VEC3;
+                default -> GL30.GL_UNSIGNED_INT_VEC4;
+            };
+        }
+        return switch (components) {
+            case 1 -> GL20.GL_INT;
+            case 2 -> GL20.GL_INT_VEC2;
+            case 3 -> GL20.GL_INT_VEC3;
+            default -> GL20.GL_INT_VEC4;
+        };
+    }
+
+    private static boolean isIntegerUniformType(int type) {
+        return type == GL20.GL_INT
+                || type == GL20.GL_INT_VEC2
+                || type == GL20.GL_INT_VEC3
+                || type == GL20.GL_INT_VEC4
+                || type == GL11.GL_UNSIGNED_INT
+                || type == GL30.GL_UNSIGNED_INT_VEC2
+                || type == GL30.GL_UNSIGNED_INT_VEC3
+                || type == GL30.GL_UNSIGNED_INT_VEC4;
     }
 
     public static void uniform4f(int location, float x, float y, float z, float w) {
@@ -344,7 +559,7 @@ public final class GlProgram {
             target.value.floats[target.offset + 1] = y;
             target.value.floats[target.offset + 2] = z;
             target.value.floats[target.offset + 3] = w;
-            target.value.syncMapped();
+            target.value.markWrittenAndSync();
         }
     }
 
@@ -353,7 +568,7 @@ public final class GlProgram {
         UniformLocation target = prepareWrite(location, GL20.GL_FLOAT, 1, value.remaining());
         if (target == null) return;
         value.get(value.position(), target.value.floats, target.offset, target.writeCount(value.remaining()));
-        target.value.syncMapped();
+        target.value.markWrittenAndSync();
     }
 
     public static void uniform1fv(int location, float[] value) {
@@ -361,7 +576,7 @@ public final class GlProgram {
         UniformLocation target = prepareWrite(location, GL20.GL_FLOAT, 1, value.length);
         if (target != null) {
             System.arraycopy(value, 0, target.value.floats, target.offset, target.writeCount(value.length));
-            target.value.syncMapped();
+            target.value.markWrittenAndSync();
         }
     }
 
@@ -373,7 +588,7 @@ public final class GlProgram {
         for (int i = 0; i < writableCount; i++) {
             target.value.floats[target.offset + i] = MemoryUtil.memGetFloat(value + i * (long) Float.BYTES);
         }
-        target.value.syncMapped();
+        target.value.markWrittenAndSync();
     }
 
     public static void uniformMatrix3fv(int location, boolean transpose, FloatBuffer value) {
@@ -410,7 +625,7 @@ public final class GlProgram {
         floatCount = target.writeCount(floatCount / width) * width;
         value.get(value.position(), target.value.floats, target.offset, floatCount);
         if (transpose) transposeMatrices(target.value.floats, target.offset, dimension, floatCount);
-        target.value.syncMapped();
+        target.value.markWrittenAndSync();
     }
 
     private static void uniformMatrix(int location, boolean transpose, int dimension, float[] value) {
@@ -423,7 +638,7 @@ public final class GlProgram {
         floatCount = target.writeCount(floatCount / width) * width;
         System.arraycopy(value, 0, target.value.floats, target.offset, floatCount);
         if (transpose) transposeMatrices(target.value.floats, target.offset, dimension, floatCount);
-        target.value.syncMapped();
+        target.value.markWrittenAndSync();
     }
 
     private static void uniformMatrix(int location, boolean transpose, int dimension, int count, long value) {
@@ -437,7 +652,7 @@ public final class GlProgram {
             target.value.floats[target.offset + i] = MemoryUtil.memGetFloat(value + i * (long) Float.BYTES);
         }
         if (transpose) transposeMatrices(target.value.floats, target.offset, dimension, floatCount);
-        target.value.syncMapped();
+        target.value.markWrittenAndSync();
     }
 
     private static int matrixType(int dimension) {
@@ -489,6 +704,42 @@ public final class GlProgram {
         return value != null ? value.ints : null;
     }
 
+    public static float[] getWrittenFloatUniform(String name) {
+        Program programObj = PROGRAMS.get(currentProgramId);
+        if (programObj == null || name == null) {
+            return null;
+        }
+
+        UniformValue value = programObj.uniformValues.get(name);
+        if (value != null) {
+            return value.written ? value.floats : null;
+        }
+        if (programObj.reflection != null) {
+            UniformLocation alias = ownedLocation(programObj, name);
+            return alias != null && alias.value != null && alias.value.written
+                    ? Arrays.copyOfRange(alias.value.floats, alias.offset, alias.offset + alias.components) : null;
+        }
+        return null;
+    }
+
+    public static int[] getWrittenIntUniform(String name) {
+        Program programObj = PROGRAMS.get(currentProgramId);
+        if (programObj == null || name == null) {
+            return null;
+        }
+
+        UniformValue value = programObj.uniformValues.get(name);
+        if (value != null) {
+            return value.written ? value.ints : null;
+        }
+        if (programObj.reflection != null) {
+            UniformLocation alias = ownedLocation(programObj, name);
+            return alias != null && alias.value != null && alias.value.written && alias.value.ints != null
+                    ? Arrays.copyOfRange(alias.value.ints, alias.offset, alias.offset + alias.components) : null;
+        }
+        return null;
+    }
+
     public static MappedBuffer uniformBuffer(int program, String name) {
         Program owner = PROGRAMS.get(program);
         if (owner == null || !owner.linked || name == null) return null;
@@ -511,15 +762,14 @@ public final class GlProgram {
         }
 
         if (uniformLocation.type != 0) {
-            boolean matches = uniformLocation.type == type
-                    || type == GL20.GL_INT && uniformLocation.type == GL20.GL_SAMPLER_2D;
-            if (!matches || uniformLocation.components != components
-                    || uniformLocation.arraySize == 1 && count != 1) return null;
+            boolean matrixType = type == GL20.GL_FLOAT_MAT3 || type == GL20.GL_FLOAT_MAT4;
+            if (!matchesReflectedType(uniformLocation.type, type) || uniformLocation.components != components
+                    || (uniformLocation.arraySize == 1 && count != 1 && !matrixType)) return null;
             return uniformLocation;
         }
 
         int floatCount = components * count;
-        int intCount = type == GL20.GL_INT || type == GL20.GL_INT_VEC3 ? floatCount : 0;
+        int intCount = isIntegerUniformType(type) ? floatCount : 0;
         String name = uniformLocation.name;
         UniformValue value = programObj.uniformValues.get(name);
         if (value == null || !hasCapacity(value, floatCount, intCount)) {
@@ -530,6 +780,20 @@ public final class GlProgram {
         uniformLocation.value = value;
         uniformLocation.components = components;
         return uniformLocation;
+    }
+
+    private static boolean matchesReflectedType(int reflectedType, int writeType) {
+        if (reflectedType == writeType) {
+            return true;
+        }
+        return switch (reflectedType) {
+            case GL20.GL_SAMPLER_2D -> writeType == GL20.GL_INT;
+            case GL20.GL_BOOL -> writeType == GL20.GL_INT || writeType == GL11.GL_UNSIGNED_INT || writeType == GL20.GL_FLOAT;
+            case GL20.GL_BOOL_VEC2 -> writeType == GL20.GL_INT_VEC2 || writeType == GL30.GL_UNSIGNED_INT_VEC2 || writeType == GL20.GL_FLOAT_VEC2;
+            case GL20.GL_BOOL_VEC3 -> writeType == GL20.GL_INT_VEC3 || writeType == GL30.GL_UNSIGNED_INT_VEC3 || writeType == GL20.GL_FLOAT_VEC3;
+            case GL20.GL_BOOL_VEC4 -> writeType == GL20.GL_INT_VEC4 || writeType == GL30.GL_UNSIGNED_INT_VEC4 || writeType == GL20.GL_FLOAT_VEC4;
+            default -> false;
+        };
     }
 
     private static UniformLocation ownedLocation(Program owner, String name) {
@@ -683,6 +947,7 @@ public final class GlProgram {
     private static final class UniformValue {
         final float[] floats;
         final int[] ints;
+        boolean written;
         private MappedBuffer mapped;
 
         UniformValue(float[] floats, int[] ints) {
@@ -700,6 +965,11 @@ public final class GlProgram {
                 syncMapped();
             }
             return mapped;
+        }
+
+        void markWrittenAndSync() {
+            this.written = true;
+            syncMapped();
         }
 
         void syncMapped() {

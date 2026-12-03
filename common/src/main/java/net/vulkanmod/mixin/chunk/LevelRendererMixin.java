@@ -19,6 +19,7 @@ import net.vulkanmod.render.chunk.VanillaSectionInvalidation;
 import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.compat.path.RenderPath;
 import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.compat.sable.render.SublevelRenderScope;
@@ -70,11 +71,10 @@ public abstract class LevelRendererMixin {
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;checkPoseStack(Lcom/mojang/blaze3d/vertex/PoseStack;)V", ordinal = 1, shift = At.Shift.BEFORE))
     private void renderBlockEntities(DeltaTracker deltaTracker, boolean bl, Camera camera, GameRenderer gameRenderer, LightTexture lightTexture, Matrix4f matrix4f, Matrix4f matrix4f2, CallbackInfo ci) {
-        if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
-                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
-            if (GlFramebuffer.getBoundId() != 0) {
-                GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-            }
+        if (ExternalRenderPathSupport.shouldDrawExternalLodBridge()
+                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)
+                && GlFramebuffer.getBoundId() != 0) {
+            GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             if (VRenderSystem.clearDepthValue != 1.0f) {
                 VRenderSystem.clearDepth(1.0);
             }
@@ -93,6 +93,16 @@ public abstract class LevelRendererMixin {
     @Inject(method = "renderLevel", at = @At("RETURN"))
     private void finishLevelRenderState(DeltaTracker deltaTracker, boolean bl, Camera camera, GameRenderer gameRenderer,
                                         LightTexture lightTexture, Matrix4f matrix4f, Matrix4f matrix4f2, CallbackInfo ci) {
+        ExternalTerrainRenderBridge.flushPendingCompositeIfNeeded();
+        if (ExternalRenderPathSupport.shouldDrawExternalLodBridge()
+                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)
+                && GlFramebuffer.getBoundId() != 0) {
+            GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        }
+        if (VRenderSystem.clearDepthValue != 1.0f) {
+            VRenderSystem.clearDepth(1.0);
+        }
+        VRenderSystem.setClipDepthZeroToOne(false);
         int leakedScopes = SublevelRenderScope.forceUnwind();
         if (leakedScopes > 0) {
             Initializer.LOGGER.error("Leaked Sable render scopes at frame end: {}", leakedScopes);

@@ -25,6 +25,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.compat.external.ExternalRenderPathSupport;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.compat.path.RenderPath;
 import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.compat.sable.aeronautics.AeronauticsWorldLayers;
@@ -301,6 +302,8 @@ public class WorldRenderer {
                 this.sectionGrid = null;
             }
 
+            ExternalTerrainRenderBridge.clearBuffers();
+
             this.taskDispatcher.stopThreads();
 
             this.graphNeedsUpdate = true;
@@ -326,16 +329,20 @@ public class WorldRenderer {
         }
         if (AeronauticsWorldLayers.isGhost(renderType)) return;
         TerrainRenderType terrainRenderType = TerrainRenderType.get(renderType);
-        TerrainRenderState.prepareWorldTerrainState();
-        if (ExternalRenderPathSupport.shouldDrawExternalLodBridgeDirectlyToMainFramebuffer()
-                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
-            if (GlFramebuffer.getBoundId() != 0) {
-                GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
-            }
+        if (terrainRenderType == TerrainRenderType.CUTOUT_MIPPED
+                || terrainRenderType == TerrainRenderType.CUTOUT
+                || terrainRenderType == TerrainRenderType.TRANSLUCENT) {
+            ExternalTerrainRenderBridge.flushPendingCompositeIfNeeded();
+        }
+        if (ExternalRenderPathSupport.shouldDrawExternalLodBridge()
+                && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)
+                && GlFramebuffer.getBoundId() != 0) {
+            GlFramebuffer.bindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
             if (VRenderSystem.clearDepthValue != 1.0f) {
                 VRenderSystem.clearDepth(1.0);
             }
         }
+        TerrainRenderState.prepareWorldTerrainState();
         renderType.setupRenderState();
 
         if (!Initializer.CONFIG.backFaceCulling
@@ -432,6 +439,7 @@ public class WorldRenderer {
 
     public void renderBlockEntities(PoseStack poseStack, double camX, double camY, double camZ,
                                     Long2ObjectMap<SortedSet<BlockDestructionProgress>> destructionProgress, float gameTime) {
+        ExternalTerrainRenderBridge.flushPendingCompositeIfNeeded();
         MultiBufferSource bufferSource = this.renderBuffers.bufferSource();
         VFrustum frustum = this.sectionGraph.getFrustum();
 

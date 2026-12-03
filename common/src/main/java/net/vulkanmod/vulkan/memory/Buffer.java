@@ -51,9 +51,17 @@ public abstract class Buffer {
 
     protected void setAllocation(long allocation) {this.allocation = allocation; }
 
-    public BufferInfo getBufferInfo() { return new BufferInfo(this.id, this.allocation, this.bufferSize, this.type.getType()); }
+    PointerBuffer detachMappedData() {
+        PointerBuffer mapped = this.data;
+        this.data = null;
+        return mapped;
+    }
 
-    public record BufferInfo(long id, long allocation, long bufferSize, MemoryType.Type type) {
+    public BufferInfo getBufferInfo() {
+        return new BufferInfo(this.id, this.allocation, this.bufferSize, this.type.getType(), detachMappedData());
+    }
+
+    public record BufferInfo(long id, long allocation, long bufferSize, MemoryType.Type type, PointerBuffer mappedData) {
 
     }
 }

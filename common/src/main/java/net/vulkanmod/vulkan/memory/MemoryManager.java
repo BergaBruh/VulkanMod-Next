@@ -121,6 +121,11 @@ public class MemoryManager {
         }
 
         for(Buffer buffer : buffers.values()) {
+            PointerBuffer mappedData = buffer.detachMappedData();
+            if (mappedData != null) {
+                vmaUnmapMemory(ALLOCATOR, buffer.getAllocation());
+                MemoryUtil.memFree(mappedData);
+            }
             vmaDestroyBuffer(ALLOCATOR, buffer.getId(), buffer.getAllocation());
         }
 
@@ -242,12 +247,22 @@ public class MemoryManager {
     }
 
     public static void freeBuffer(long buffer, long allocation) {
+        Buffer tracked = buffers.remove(buffer);
+        if (tracked != null && tracked.getAllocation() == allocation) {
+            PointerBuffer mappedData = tracked.detachMappedData();
+            if (mappedData != null) {
+                vmaUnmapMemory(ALLOCATOR, allocation);
+                MemoryUtil.memFree(mappedData);
+            }
+        }
         vmaDestroyBuffer(ALLOCATOR, buffer, allocation);
-
-        buffers.remove(buffer);
     }
 
     private static void freeBuffer(Buffer.BufferInfo bufferInfo) {
+        if (bufferInfo.mappedData() != null) {
+            vmaUnmapMemory(ALLOCATOR, bufferInfo.allocation());
+            MemoryUtil.memFree(bufferInfo.mappedData());
+        }
         vmaDestroyBuffer(ALLOCATOR, bufferInfo.id(), bufferInfo.allocation());
 
         if (bufferInfo.type() == MemoryType.Type.DEVICE_LOCAL) {

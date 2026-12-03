@@ -6,6 +6,7 @@ import org.lwjgl.PointerBuffer;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL15C;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.NativeType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -26,11 +27,9 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Short.BYTES).order(ByteOrder.nativeOrder());
-        ShortBuffer view = bytes.asShortBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            view.put(data.get(i));
-        }
+        ShortBuffer src = data.duplicate();
+        ByteBuffer bytes = MemoryUtil.memAlloc(src.remaining() * Short.BYTES).order(ByteOrder.nativeOrder());
+        bytes.asShortBuffer().put(src);
         return bytes;
     }
 
@@ -40,11 +39,9 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Integer.BYTES).order(ByteOrder.nativeOrder());
-        IntBuffer view = bytes.asIntBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            view.put(data.get(i));
-        }
+        IntBuffer src = data.duplicate();
+        ByteBuffer bytes = MemoryUtil.memAlloc(src.remaining() * Integer.BYTES).order(ByteOrder.nativeOrder());
+        bytes.asIntBuffer().put(src);
         return bytes;
     }
 
@@ -54,11 +51,9 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Long.BYTES).order(ByteOrder.nativeOrder());
-        LongBuffer view = bytes.asLongBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            view.put(data.get(i));
-        }
+        LongBuffer src = data.duplicate();
+        ByteBuffer bytes = MemoryUtil.memAlloc(src.remaining() * Long.BYTES).order(ByteOrder.nativeOrder());
+        bytes.asLongBuffer().put(src);
         return bytes;
     }
 
@@ -68,11 +63,9 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Float.BYTES).order(ByteOrder.nativeOrder());
-        FloatBuffer view = bytes.asFloatBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            view.put(data.get(i));
-        }
+        FloatBuffer src = data.duplicate();
+        ByteBuffer bytes = MemoryUtil.memAlloc(src.remaining() * Float.BYTES).order(ByteOrder.nativeOrder());
+        bytes.asFloatBuffer().put(src);
         return bytes;
     }
 
@@ -82,11 +75,9 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Double.BYTES).order(ByteOrder.nativeOrder());
-        DoubleBuffer view = bytes.asDoubleBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            view.put(data.get(i));
-        }
+        DoubleBuffer src = data.duplicate();
+        ByteBuffer bytes = MemoryUtil.memAlloc(src.remaining() * Double.BYTES).order(ByteOrder.nativeOrder());
+        bytes.asDoubleBuffer().put(src);
         return bytes;
     }
 
@@ -96,7 +87,7 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
         bytes.asShortBuffer().put(data);
         return bytes;
     }
@@ -107,7 +98,7 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Integer.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Integer.BYTES).order(ByteOrder.nativeOrder());
         bytes.asIntBuffer().put(data);
         return bytes;
     }
@@ -118,7 +109,7 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Long.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Long.BYTES).order(ByteOrder.nativeOrder());
         bytes.asLongBuffer().put(data);
         return bytes;
     }
@@ -129,7 +120,7 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Float.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Float.BYTES).order(ByteOrder.nativeOrder());
         bytes.asFloatBuffer().put(data);
         return bytes;
     }
@@ -140,53 +131,108 @@ public class GL15M {
             return null;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
         bytes.asDoubleBuffer().put(data);
         return bytes;
     }
 
+    private static void vulkanmod$bufferDataTemp(int target, @Nullable ByteBuffer temp, int usage) {
+        try {
+            GlBuffer.glBufferData(target, temp, usage);
+        } finally {
+            if (temp != null) {
+                MemoryUtil.memFree(temp);
+            }
+        }
+    }
+
+    private static void vulkanmod$bufferSubDataTemp(int target, long offset, @Nullable ByteBuffer temp) {
+        try {
+            GlBuffer.glBufferSubData(target, offset, temp);
+        } finally {
+            if (temp != null) {
+                MemoryUtil.memFree(temp);
+            }
+        }
+    }
+
     private static void vulkanmod$getBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, ShortBuffer data) {
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Short.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        ShortBuffer view = bytes.asShortBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            data.put(i, view.get(i - data.position()));
+        if (data == null || data.remaining() == 0) {
+            return;
+        }
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.remaining() * Short.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            ShortBuffer view = bytes.asShortBuffer();
+            for (int i = data.position(); i < data.limit(); ++i) {
+                data.put(i, view.get(i - data.position()));
+            }
+        } finally {
+            MemoryUtil.memFree(bytes);
         }
     }
 
     private static void vulkanmod$getBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, IntBuffer data) {
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Integer.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        IntBuffer view = bytes.asIntBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            data.put(i, view.get(i - data.position()));
+        if (data == null || data.remaining() == 0) {
+            return;
+        }
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.remaining() * Integer.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            IntBuffer view = bytes.asIntBuffer();
+            for (int i = data.position(); i < data.limit(); ++i) {
+                data.put(i, view.get(i - data.position()));
+            }
+        } finally {
+            MemoryUtil.memFree(bytes);
         }
     }
 
     private static void vulkanmod$getBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, LongBuffer data) {
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Long.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        LongBuffer view = bytes.asLongBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            data.put(i, view.get(i - data.position()));
+        if (data == null || data.remaining() == 0) {
+            return;
+        }
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.remaining() * Long.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            LongBuffer view = bytes.asLongBuffer();
+            for (int i = data.position(); i < data.limit(); ++i) {
+                data.put(i, view.get(i - data.position()));
+            }
+        } finally {
+            MemoryUtil.memFree(bytes);
         }
     }
 
     private static void vulkanmod$getBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, FloatBuffer data) {
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Float.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        FloatBuffer view = bytes.asFloatBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            data.put(i, view.get(i - data.position()));
+        if (data == null || data.remaining() == 0) {
+            return;
+        }
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.remaining() * Float.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            FloatBuffer view = bytes.asFloatBuffer();
+            for (int i = data.position(); i < data.limit(); ++i) {
+                data.put(i, view.get(i - data.position()));
+            }
+        } finally {
+            MemoryUtil.memFree(bytes);
         }
     }
 
     private static void vulkanmod$getBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, DoubleBuffer data) {
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * Double.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        DoubleBuffer view = bytes.asDoubleBuffer();
-        for (int i = data.position(); i < data.limit(); ++i) {
-            data.put(i, view.get(i - data.position()));
+        if (data == null || data.remaining() == 0) {
+            return;
+        }
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.remaining() * Double.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            DoubleBuffer view = bytes.asDoubleBuffer();
+            for (int i = data.position(); i < data.limit(); ++i) {
+                data.put(i, view.get(i - data.position()));
+            }
+        } finally {
+            MemoryUtil.memFree(bytes);
         }
     }
 
@@ -222,52 +268,52 @@ public class GL15M {
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") ShortBuffer data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        GlBuffer.glBufferData(target, data, usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") IntBuffer data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") LongBuffer data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") FloatBuffer data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") DoubleBuffer data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") short[] data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") int[] data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        GlBuffer.glBufferData(target, data, usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") long[] data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") float[] data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        GlBuffer.glBufferData(target, data, usage);
     }
 
     @Overwrite(remap = false)
     public static void glBufferData(@NativeType("GLenum") int target, @NativeType("void const *") double[] data, @NativeType("GLenum") int usage) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), usage);
+        vulkanmod$bufferDataTemp(target, vulkanmod$copyBytes(data), usage);
     }
 
     @Overwrite(remap = false)
@@ -282,52 +328,52 @@ public class GL15M {
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") ShortBuffer data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") IntBuffer data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") LongBuffer data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") FloatBuffer data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") DoubleBuffer data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") short[] data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") int[] data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") long[] data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") float[] data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void const *") double[] data) {
-        GlBuffer.glBufferSubData(target, offset, vulkanmod$copyBytes(data));
+        vulkanmod$bufferSubDataTemp(target, offset, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
@@ -429,57 +475,77 @@ public class GL15M {
 
     @Overwrite(remap = false)
     public static void glGetBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void *") short[] data) {
-        if (data == null) {
+        if (data == null || data.length == 0) {
             return;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        bytes.asShortBuffer().get(data);
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            bytes.asShortBuffer().get(data);
+        } finally {
+            MemoryUtil.memFree(bytes);
+        }
     }
 
     @Overwrite(remap = false)
     public static void glGetBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void *") int[] data) {
-        if (data == null) {
+        if (data == null || data.length == 0) {
             return;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Integer.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        bytes.asIntBuffer().get(data);
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.length * Integer.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            bytes.asIntBuffer().get(data);
+        } finally {
+            MemoryUtil.memFree(bytes);
+        }
     }
 
     @Overwrite(remap = false)
     public static void glGetBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void *") long[] data) {
-        if (data == null) {
+        if (data == null || data.length == 0) {
             return;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Long.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        bytes.asLongBuffer().get(data);
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.length * Long.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            bytes.asLongBuffer().get(data);
+        } finally {
+            MemoryUtil.memFree(bytes);
+        }
     }
 
     @Overwrite(remap = false)
     public static void glGetBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void *") float[] data) {
-        if (data == null) {
+        if (data == null || data.length == 0) {
             return;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Float.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        bytes.asFloatBuffer().get(data);
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.length * Float.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            bytes.asFloatBuffer().get(data);
+        } finally {
+            MemoryUtil.memFree(bytes);
+        }
     }
 
     @Overwrite(remap = false)
     public static void glGetBufferSubData(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("void *") double[] data) {
-        if (data == null) {
+        if (data == null || data.length == 0) {
             return;
         }
 
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
-        GlBuffer.glGetBufferSubData(target, offset, bytes);
-        bytes.asDoubleBuffer().get(data);
+        ByteBuffer bytes = MemoryUtil.memCalloc(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
+        try {
+            GlBuffer.glGetBufferSubData(target, offset, bytes);
+            bytes.asDoubleBuffer().get(data);
+        } finally {
+            MemoryUtil.memFree(bytes);
+        }
     }
 
     @Overwrite(remap = false)

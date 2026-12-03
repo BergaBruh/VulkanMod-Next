@@ -3,6 +3,7 @@ package net.vulkanmod.mixin.compatibility.gl;
 import net.vulkanmod.gl.GlBuffer;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.opengl.GL44C;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.NativeType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -18,25 +19,13 @@ import java.nio.ShortBuffer;
 public class GL44M {
     private static final int GL_STATIC_DRAW = 0x88E4;
 
-    private static ByteBuffer vulkanmod$copyBytes(ShortBuffer data) {
-        if (data == null) {
-            return null;
-        }
-        ShortBuffer src = data.duplicate();
-        int byteCount = src.remaining() * Short.BYTES;
-        ByteBuffer bytes = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder());
-        bytes.asShortBuffer().put(src);
-        bytes.limit(byteCount);
-        return bytes;
-    }
-
     private static ByteBuffer vulkanmod$copyBytes(IntBuffer data) {
         if (data == null) {
             return null;
         }
         IntBuffer src = data.duplicate();
         int byteCount = src.remaining() * Integer.BYTES;
-        ByteBuffer bytes = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(byteCount).order(ByteOrder.nativeOrder());
         bytes.asIntBuffer().put(src);
         bytes.limit(byteCount);
         return bytes;
@@ -48,7 +37,7 @@ public class GL44M {
         }
         FloatBuffer src = data.duplicate();
         int byteCount = src.remaining() * Float.BYTES;
-        ByteBuffer bytes = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(byteCount).order(ByteOrder.nativeOrder());
         bytes.asFloatBuffer().put(src);
         bytes.limit(byteCount);
         return bytes;
@@ -60,7 +49,7 @@ public class GL44M {
         }
         DoubleBuffer src = data.duplicate();
         int byteCount = src.remaining() * Double.BYTES;
-        ByteBuffer bytes = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(byteCount).order(ByteOrder.nativeOrder());
         bytes.asDoubleBuffer().put(src);
         bytes.limit(byteCount);
         return bytes;
@@ -70,29 +59,9 @@ public class GL44M {
         if (data == null) {
             return null;
         }
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Short.BYTES).order(ByteOrder.nativeOrder());
         bytes.asShortBuffer().put(data);
         bytes.limit(data.length * Short.BYTES);
-        return bytes;
-    }
-
-    private static ByteBuffer vulkanmod$copyBytes(int[] data) {
-        if (data == null) {
-            return null;
-        }
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Integer.BYTES).order(ByteOrder.nativeOrder());
-        bytes.asIntBuffer().put(data);
-        bytes.limit(data.length * Integer.BYTES);
-        return bytes;
-    }
-
-    private static ByteBuffer vulkanmod$copyBytes(float[] data) {
-        if (data == null) {
-            return null;
-        }
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Float.BYTES).order(ByteOrder.nativeOrder());
-        bytes.asFloatBuffer().put(data);
-        bytes.limit(data.length * Float.BYTES);
         return bytes;
     }
 
@@ -100,10 +69,20 @@ public class GL44M {
         if (data == null) {
             return null;
         }
-        ByteBuffer bytes = ByteBuffer.allocateDirect(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
+        ByteBuffer bytes = MemoryUtil.memAlloc(data.length * Double.BYTES).order(ByteOrder.nativeOrder());
         bytes.asDoubleBuffer().put(data);
         bytes.limit(data.length * Double.BYTES);
         return bytes;
+    }
+
+    private static void vulkanmod$bufferStorageTemp(int target, ByteBuffer temp) {
+        try {
+            GlBuffer.glBufferData(target, temp, GL_STATIC_DRAW);
+        } finally {
+            if (temp != null) {
+                MemoryUtil.memFree(temp);
+            }
+        }
     }
 
     @Overwrite(remap = false)
@@ -113,42 +92,42 @@ public class GL44M {
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") ShortBuffer data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        GlBuffer.glBufferData(target, data, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") IntBuffer data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        vulkanmod$bufferStorageTemp(target, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") FloatBuffer data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        vulkanmod$bufferStorageTemp(target, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") DoubleBuffer data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        vulkanmod$bufferStorageTemp(target, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") short[] data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        vulkanmod$bufferStorageTemp(target, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") int[] data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        GlBuffer.glBufferData(target, data, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") float[] data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        GlBuffer.glBufferData(target, data, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glBufferStorage(@NativeType("GLenum") int target, @NativeType("void const *") double[] data, @NativeType("GLbitfield") int flags) {
-        GlBuffer.glBufferData(target, vulkanmod$copyBytes(data), GL_STATIC_DRAW);
+        vulkanmod$bufferStorageTemp(target, vulkanmod$copyBytes(data));
     }
 
     @Overwrite(remap = false)

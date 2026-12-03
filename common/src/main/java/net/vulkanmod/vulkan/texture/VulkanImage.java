@@ -7,6 +7,7 @@ import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.memory.MemoryManager;
 import net.vulkanmod.vulkan.memory.StagingBuffer;
 import net.vulkanmod.vulkan.queue.CommandPool;
+import net.vulkanmod.vulkan.queue.GraphicsQueue;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -274,7 +275,8 @@ public class VulkanImage {
             net.vulkanmod.compat.observer.CompatProfiler.textureUploadBytes += slice.uploadBytes();
         }
 
-        CommandPool.CommandBuffer commandBuffer = DeviceManager.getGraphicsQueue().getCommandBuffer();
+        GraphicsQueue graphicsQueue = DeviceManager.getGraphicsQueue();
+        CommandPool.CommandBuffer commandBuffer = graphicsQueue.getCommandBuffer();
         try (MemoryStack stack = stackPush()) {
             transferDstLayout(stack, commandBuffer.getHandle());
         }
@@ -292,8 +294,13 @@ public class VulkanImage {
             copyBufferOffset = stagingBuffer.getOffset() + slice.fallbackCopyOffset();
         }
 
-        ImageUtil.copyBufferToImageCmd(commandBuffer.getHandle(), stagingBuffer.getId(), id, mipLevel, width, height, xOffset, yOffset,
-                copyBufferOffset, slice.bufferRowLength(), height);
+        if (graphicsQueue.isRecording()) {
+            graphicsQueue.queueBufferToImageCopy(stagingBuffer.getId(), this, mipLevel, width, height, xOffset, yOffset,
+                    copyBufferOffset, slice.bufferRowLength(), height);
+        } else {
+            ImageUtil.copyBufferToImageCmd(commandBuffer.getHandle(), stagingBuffer.getId(), id, mipLevel, width, height, xOffset, yOffset,
+                    copyBufferOffset, slice.bufferRowLength(), height);
+        }
         if (xOffset == 0 && yOffset == 0 && width == Math.max(1, this.width >> mipLevel)
                 && height == Math.max(1, this.height >> mipLevel)) {
             int bit = 1 << mipLevel;
@@ -302,7 +309,7 @@ public class VulkanImage {
             if (mipLevel == 0) this.rowsBottomUp = false;
         }
 
-        long fence = DeviceManager.getGraphicsQueue().endIfNeeded(commandBuffer);
+        long fence = graphicsQueue.endIfNeeded(commandBuffer);
         if (fence != VK_NULL_HANDLE)
 
             Synchronization.INSTANCE.addCommandBuffer(commandBuffer);
@@ -352,6 +359,13 @@ public class VulkanImage {
         if (image.currentLayout == newLayout) {
 
             return;
+        }
+
+        if (image.currentLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+            GraphicsQueue graphicsQueue = DeviceManager.getGraphicsQueue();
+            if (graphicsQueue != null) {
+                graphicsQueue.flushPendingImageCopies(image);
+            }
         }
 
         int sourceStage, srcAccessMask, destinationStage, dstAccessMask = 0;

@@ -1,12 +1,21 @@
 package net.vulkanmod.mixin.compatibility.gl;
 
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.gl.GlBuffer;
 import net.vulkanmod.gl.GlEmulationLog;
 import net.vulkanmod.gl.GlFramebuffer;
+import net.vulkanmod.gl.GlProgram;
 import net.vulkanmod.gl.GlRenderbuffer;
 import net.vulkanmod.gl.GlTexture;
 import net.vulkanmod.gl.GlVertexArray;
+import net.vulkanmod.vulkan.Renderer;
+import net.vulkanmod.vulkan.VRenderSystem;
+import net.vulkanmod.vulkan.framebuffer.Framebuffer;
+import net.vulkanmod.vulkan.framebuffer.RenderPass;
+import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.PointerBuffer;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL30C;
 import org.lwjgl.system.NativeType;
@@ -202,6 +211,7 @@ public class GL30M {
 
     @Overwrite(remap = false)
     public static void glFlushMappedBufferRange(@NativeType("GLenum") int target, @NativeType("GLintptr") long offset, @NativeType("GLsizeiptr") long length) {
+        GlBuffer.flushMappedBufferRange(target, offset, length);
     }
 
     @Overwrite(remap = false)
@@ -233,20 +243,158 @@ public class GL30M {
         return "";
     }
 
+    private static Framebuffer vulkanmod$resolveClearTarget() {
+        Renderer renderer = Renderer.getInstance();
+        if (renderer == null || !Renderer.isRecording() || Renderer.skipRendering) {
+            return null;
+        }
+        if (GlFramebuffer.getBoundId() == 0 && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
+            return null;
+        }
+        GlFramebuffer.ensureDrawFramebufferRendering();
+        RenderPass boundPass = renderer.getBoundRenderPass();
+        return boundPass != null ? boundPass.getFramebuffer() : null;
+    }
+
+    private static void vulkanmod$clearColor(float r, float g, float b, float a) {
+        if (VRenderSystem.getColorMask() == 0) {
+            return;
+        }
+        Framebuffer target = vulkanmod$resolveClearTarget();
+        if (target == null || target.getColorAttachment() == null) {
+            return;
+        }
+        float prevR = VRenderSystem.clearColor.get(0);
+        float prevG = VRenderSystem.clearColor.get(1);
+        float prevB = VRenderSystem.clearColor.get(2);
+        float prevA = VRenderSystem.clearColor.get(3);
+        try {
+            VRenderSystem.setClearColor(r, g, b, a);
+            Renderer.clearAttachments(GL11.GL_COLOR_BUFFER_BIT);
+        } finally {
+            VRenderSystem.setClearColor(prevR, prevG, prevB, prevA);
+        }
+    }
+
+    private static void vulkanmod$clearDepth(float depth) {
+        if (!VRenderSystem.depthMask) {
+            return;
+        }
+        Framebuffer target = vulkanmod$resolveClearTarget();
+        if (target == null || target.getDepthAttachment() == null) {
+            return;
+        }
+        float prevDepth = VRenderSystem.clearDepthValue;
+        try {
+            VRenderSystem.clearDepth(depth);
+            Renderer.clearAttachments(GL11.GL_DEPTH_BUFFER_BIT);
+        } finally {
+            VRenderSystem.clearDepth(prevDepth);
+        }
+    }
+
+    private static void vulkanmod$clearStencil(int stencil) {
+        if (VRenderSystem.stencilWriteMask == 0) {
+            return;
+        }
+        Framebuffer target = vulkanmod$resolveClearTarget();
+        if (target == null || target.getDepthAttachment() == null
+                || !VulkanImage.hasStencilComponent(target.getDepthFormat())) {
+            return;
+        }
+        int prevStencil = VRenderSystem.clearStencilValue;
+        try {
+            VRenderSystem.clearStencil(stencil);
+            Renderer.clearAttachments(GL11.GL_STENCIL_BUFFER_BIT);
+        } finally {
+            VRenderSystem.clearStencil(prevStencil);
+        }
+    }
+
+    private static void vulkanmod$clearDepthStencil(float depth, int stencil) {
+        Framebuffer target = vulkanmod$resolveClearTarget();
+        if (target == null || target.getDepthAttachment() == null) {
+            return;
+        }
+        int mask = 0;
+        if (VRenderSystem.depthMask) {
+            mask |= GL11.GL_DEPTH_BUFFER_BIT;
+        }
+        if (VRenderSystem.stencilWriteMask != 0 && VulkanImage.hasStencilComponent(target.getDepthFormat())) {
+            mask |= GL11.GL_STENCIL_BUFFER_BIT;
+        }
+        if (mask == 0) {
+            return;
+        }
+        float prevDepth = VRenderSystem.clearDepthValue;
+        int prevStencil = VRenderSystem.clearStencilValue;
+        try {
+            VRenderSystem.clearDepth(depth);
+            VRenderSystem.clearStencil(stencil);
+            Renderer.clearAttachments(mask);
+        } finally {
+            VRenderSystem.clearDepth(prevDepth);
+            VRenderSystem.clearStencil(prevStencil);
+        }
+    }
+
     @Overwrite(remap = false)
     public static void glClearBufferiv(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLint const *") IntBuffer value) {
+        if (drawbuffer != 0 || value == null) {
+            return;
+        }
+        int pos = value.position();
+        if (buffer == GL11.GL_COLOR && value.remaining() >= 4) {
+            vulkanmod$clearColor(value.get(pos), value.get(pos + 1), value.get(pos + 2), value.get(pos + 3));
+        } else if (buffer == GL11.GL_STENCIL && value.remaining() >= 1) {
+            vulkanmod$clearStencil(value.get(pos));
+        } else if (buffer == GL11.GL_DEPTH && value.remaining() >= 1) {
+            vulkanmod$clearDepth(value.get(pos));
+        }
     }
 
     @Overwrite(remap = false)
     public static void glClearBufferuiv(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLuint const *") IntBuffer value) {
+        if (drawbuffer != 0 || value == null) {
+            return;
+        }
+        int pos = value.position();
+        if (buffer == GL11.GL_COLOR && value.remaining() >= 4) {
+            vulkanmod$clearColor(
+                    (float) Integer.toUnsignedLong(value.get(pos)),
+                    (float) Integer.toUnsignedLong(value.get(pos + 1)),
+                    (float) Integer.toUnsignedLong(value.get(pos + 2)),
+                    (float) Integer.toUnsignedLong(value.get(pos + 3)));
+        } else if (buffer == GL11.GL_STENCIL && value.remaining() >= 1) {
+            vulkanmod$clearStencil(value.get(pos));
+        }
     }
 
     @Overwrite(remap = false)
     public static void glClearBufferfv(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLfloat const *") FloatBuffer value) {
+        if (drawbuffer != 0 || value == null) {
+            return;
+        }
+        int pos = value.position();
+        if (buffer == GL11.GL_COLOR && value.remaining() >= 4) {
+            vulkanmod$clearColor(value.get(pos), value.get(pos + 1), value.get(pos + 2), value.get(pos + 3));
+        } else if (buffer == GL11.GL_DEPTH && value.remaining() >= 1) {
+            vulkanmod$clearDepth(value.get(pos));
+        }
     }
 
     @Overwrite(remap = false)
     public static void glClearBufferfi(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLfloat") float depth, @NativeType("GLint") int stencil) {
+        if (drawbuffer != 0) {
+            return;
+        }
+        if (buffer == GL30.GL_DEPTH_STENCIL) {
+            vulkanmod$clearDepthStencil(depth, stencil);
+        } else if (buffer == GL11.GL_DEPTH) {
+            vulkanmod$clearDepth(depth);
+        } else if (buffer == GL11.GL_STENCIL) {
+            vulkanmod$clearStencil(stencil);
+        }
     }
 
     @Overwrite(remap = false)
@@ -261,18 +409,22 @@ public class GL30M {
 
     @Overwrite(remap = false)
     public static void glUniform1ui(@NativeType("GLint") int location, @NativeType("GLuint") int v0) {
+        GlProgram.uniform1ui(location, v0);
     }
 
     @Overwrite(remap = false)
     public static void glUniform2ui(@NativeType("GLint") int location, @NativeType("GLuint") int v0, @NativeType("GLuint") int v1) {
+        GlProgram.uniform2ui(location, v0, v1);
     }
 
     @Overwrite(remap = false)
     public static void glUniform3ui(@NativeType("GLint") int location, @NativeType("GLuint") int v0, @NativeType("GLuint") int v1, @NativeType("GLuint") int v2) {
+        GlProgram.uniform3ui(location, v0, v1, v2);
     }
 
     @Overwrite(remap = false)
     public static void glUniform4ui(@NativeType("GLint") int location, @NativeType("GLuint") int v0, @NativeType("GLuint") int v1, @NativeType("GLuint") int v2, @NativeType("GLuint") int v3) {
+        GlProgram.uniform4ui(location, v0, v1, v2, v3);
     }
 
     @Overwrite(remap = false)
@@ -431,14 +583,44 @@ public class GL30M {
 
     @Overwrite(remap = false)
     public static void glClearBufferiv(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLint const *") int[] value) {
+        if (drawbuffer != 0 || value == null) {
+            return;
+        }
+        if (buffer == GL11.GL_COLOR && value.length >= 4) {
+            vulkanmod$clearColor(value[0], value[1], value[2], value[3]);
+        } else if (buffer == GL11.GL_STENCIL && value.length >= 1) {
+            vulkanmod$clearStencil(value[0]);
+        } else if (buffer == GL11.GL_DEPTH && value.length >= 1) {
+            vulkanmod$clearDepth(value[0]);
+        }
     }
 
     @Overwrite(remap = false)
     public static void glClearBufferuiv(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLuint const *") int[] value) {
+        if (drawbuffer != 0 || value == null) {
+            return;
+        }
+        if (buffer == GL11.GL_COLOR && value.length >= 4) {
+            vulkanmod$clearColor(
+                    (float) Integer.toUnsignedLong(value[0]),
+                    (float) Integer.toUnsignedLong(value[1]),
+                    (float) Integer.toUnsignedLong(value[2]),
+                    (float) Integer.toUnsignedLong(value[3]));
+        } else if (buffer == GL11.GL_STENCIL && value.length >= 1) {
+            vulkanmod$clearStencil(value[0]);
+        }
     }
 
     @Overwrite(remap = false)
     public static void glClearBufferfv(@NativeType("GLenum") int buffer, @NativeType("GLint") int drawbuffer, @NativeType("GLfloat const *") float[] value) {
+        if (drawbuffer != 0 || value == null) {
+            return;
+        }
+        if (buffer == GL11.GL_COLOR && value.length >= 4) {
+            vulkanmod$clearColor(value[0], value[1], value[2], value[3]);
+        } else if (buffer == GL11.GL_DEPTH && value.length >= 1) {
+            vulkanmod$clearDepth(value[0]);
+        }
     }
 
     @Overwrite(remap = false)
@@ -577,49 +759,57 @@ public class GL30M {
     @Overwrite(remap = false)
     @NativeType("GLuint")
     public static int glGetUniformui(@NativeType("GLuint") int program, @NativeType("GLint") int location) {
-        return 0;
+        return GlProgram.getUniformi(program, location);
     }
 
     @Overwrite(remap = false)
     public static void glGetUniformuiv(@NativeType("GLuint") int program, @NativeType("GLint") int location, @NativeType("GLuint *") IntBuffer params) {
-        vulkanmod$putZero(params);
+        GlProgram.getUniformiv(program, location, params);
     }
 
     @Overwrite(remap = false)
     public static void glGetUniformuiv(@NativeType("GLuint") int program, @NativeType("GLint") int location, @NativeType("GLuint *") int[] params) {
-        vulkanmod$putZero(params);
+        GlProgram.getUniformiv(program, location, params);
     }
 
     @Overwrite(remap = false)
     public static void glUniform1uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") IntBuffer value) {
+        GlProgram.uniformuiv(location, 1, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform1uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") int[] value) {
+        GlProgram.uniformuiv(location, 1, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform2uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") IntBuffer value) {
+        GlProgram.uniformuiv(location, 2, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform2uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") int[] value) {
+        GlProgram.uniformuiv(location, 2, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform3uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") IntBuffer value) {
+        GlProgram.uniformuiv(location, 3, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform3uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") int[] value) {
+        GlProgram.uniformuiv(location, 3, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform4uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") IntBuffer value) {
+        GlProgram.uniformuiv(location, 4, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform4uiv(@NativeType("GLint") int location, @NativeType("GLuint const *") int[] value) {
+        GlProgram.uniformuiv(location, 4, value);
     }
 
     @Overwrite(remap = false)

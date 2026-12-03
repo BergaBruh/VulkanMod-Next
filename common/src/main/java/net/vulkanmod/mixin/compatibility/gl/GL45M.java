@@ -7,10 +7,12 @@ import net.vulkanmod.gl.GlRenderbuffer;
 import net.vulkanmod.gl.GlSampler;
 import net.vulkanmod.gl.GlTexture;
 import net.vulkanmod.gl.GlVertexArray;
+import net.vulkanmod.vulkan.VRenderSystem;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL45C;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.NativeType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -27,49 +29,46 @@ public class GL45M {
     private static final int GL_STATIC_DRAW = 0x88E4;
     private static final int GL_BUFFER_SIZE = 0x8764;
 
-    private static ByteBuffer vulkanmod$bytes(Object data) {
+    private static ByteBuffer vulkanmod$allocTempBytes(Object data) {
         if (data == null) {
             return null;
-        }
-        if (data instanceof ByteBuffer buffer) {
-            return buffer.slice();
         }
 
         ByteBuffer bytes;
         if (data instanceof java.nio.ShortBuffer buffer) {
             java.nio.ShortBuffer src = buffer.duplicate();
-            bytes = ByteBuffer.allocate(src.remaining() * Short.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(src.remaining() * Short.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asShortBuffer().put(src);
         } else if (data instanceof java.nio.IntBuffer buffer) {
             java.nio.IntBuffer src = buffer.duplicate();
-            bytes = ByteBuffer.allocate(src.remaining() * Integer.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(src.remaining() * Integer.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asIntBuffer().put(src);
         } else if (data instanceof java.nio.LongBuffer buffer) {
             java.nio.LongBuffer src = buffer.duplicate();
-            bytes = ByteBuffer.allocate(src.remaining() * Long.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(src.remaining() * Long.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asLongBuffer().put(src);
         } else if (data instanceof java.nio.FloatBuffer buffer) {
             java.nio.FloatBuffer src = buffer.duplicate();
-            bytes = ByteBuffer.allocate(src.remaining() * Float.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(src.remaining() * Float.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asFloatBuffer().put(src);
         } else if (data instanceof java.nio.DoubleBuffer buffer) {
             java.nio.DoubleBuffer src = buffer.duplicate();
-            bytes = ByteBuffer.allocate(src.remaining() * Double.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(src.remaining() * Double.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asDoubleBuffer().put(src);
         } else if (data instanceof short[] values) {
-            bytes = ByteBuffer.allocate(values.length * Short.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(values.length * Short.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asShortBuffer().put(values);
         } else if (data instanceof int[] values) {
-            bytes = ByteBuffer.allocate(values.length * Integer.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(values.length * Integer.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asIntBuffer().put(values);
         } else if (data instanceof long[] values) {
-            bytes = ByteBuffer.allocate(values.length * Long.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(values.length * Long.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asLongBuffer().put(values);
         } else if (data instanceof float[] values) {
-            bytes = ByteBuffer.allocate(values.length * Float.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(values.length * Float.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asFloatBuffer().put(values);
         } else if (data instanceof double[] values) {
-            bytes = ByteBuffer.allocate(values.length * Double.BYTES).order(java.nio.ByteOrder.nativeOrder());
+            bytes = MemoryUtil.memAlloc(values.length * Double.BYTES).order(java.nio.ByteOrder.nativeOrder());
             bytes.asDoubleBuffer().put(values);
         } else {
             return null;
@@ -78,6 +77,40 @@ public class GL45M {
         bytes.limit(bytes.capacity());
         bytes.position(0);
         return bytes;
+    }
+
+    private static void vulkanmod$namedBufferData(int buffer, Object data, int usage) {
+        ByteBuffer temp = vulkanmod$allocTempBytes(data);
+        try {
+            GlBuffer.namedBufferData(buffer, temp, usage);
+        } finally {
+            if (temp != null) {
+                MemoryUtil.memFree(temp);
+            }
+        }
+    }
+
+    private static void vulkanmod$namedBufferSubData(int buffer, long offset, Object data) {
+        ByteBuffer temp = vulkanmod$allocTempBytes(data);
+        try {
+            GlBuffer.namedBufferSubData(buffer, offset, temp);
+        } finally {
+            if (temp != null) {
+                MemoryUtil.memFree(temp);
+            }
+        }
+    }
+
+    private static void vulkanmod$textureSubImage2D(int texture, int level, int xoffset, int yoffset,
+                                                    int width, int height, int format, int type, Object pixels) {
+        ByteBuffer temp = vulkanmod$allocTempBytes(pixels);
+        try {
+            glTextureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, temp);
+        } finally {
+            if (temp != null) {
+                MemoryUtil.memFree(temp);
+            }
+        }
     }
 
     private static void vulkanmod$zero(Object output) {
@@ -404,6 +437,7 @@ public class GL45M {
 
     @Overwrite(remap = false)
     public static void glClipControl(@NativeType("GLenum") int origin, @NativeType("GLenum") int depth) {
+        VRenderSystem.setClipDepthZeroToOne(depth == GL45C.GL_ZERO_TO_ONE);
     }
 
     @Overwrite(remap = false)
@@ -669,6 +703,7 @@ public class GL45M {
 
     @Overwrite(remap = false)
     public static void glFlushMappedNamedBufferRange(int p0, long p1, long p2) {
+        GlBuffer.flushMappedNamedBufferRange(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
@@ -1510,142 +1545,142 @@ public class GL45M {
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, double[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, float[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, int[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, long[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, short[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, java.nio.DoubleBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, java.nio.FloatBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, java.nio.IntBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, java.nio.LongBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferData(int p0, java.nio.ShortBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), p2);
+        vulkanmod$namedBufferData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, double[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, float[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, int[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, short[] p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, java.nio.DoubleBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, java.nio.FloatBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, java.nio.IntBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferStorage(int p0, java.nio.ShortBuffer p1, int p2) {
-        GlBuffer.namedBufferData(p0, vulkanmod$bytes(p1), GL_STATIC_DRAW);
+        vulkanmod$namedBufferData(p0, p1, GL_STATIC_DRAW);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, double[] p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, float[] p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, int[] p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, long[] p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, short[] p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, java.nio.DoubleBuffer p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, java.nio.FloatBuffer p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, java.nio.IntBuffer p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, java.nio.LongBuffer p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
     public static void glNamedBufferSubData(int p0, long p1, java.nio.ShortBuffer p2) {
-        GlBuffer.namedBufferSubData(p0, p1, vulkanmod$bytes(p2));
+        vulkanmod$namedBufferSubData(p0, p1, p2);
     }
 
     @Overwrite(remap = false)
@@ -1844,42 +1879,42 @@ public class GL45M {
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, double[] p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, float[] p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, int[] p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, short[] p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, java.nio.DoubleBuffer p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, java.nio.FloatBuffer p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, java.nio.IntBuffer p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)
     public static void glTextureSubImage2D(int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, java.nio.ShortBuffer p8) {
-        glTextureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, vulkanmod$bytes(p8));
+        vulkanmod$textureSubImage2D(p0, p1, p2, p3, p4, p5, p6, p7, p8);
     }
 
     @Overwrite(remap = false)

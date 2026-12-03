@@ -29,6 +29,7 @@ public abstract class MTextureManager {
             tickable.tick();
         }
         if (SpriteUtil.shouldUpload()) {
+            DeviceManager.getGraphicsQueue().flushPendingImageCopies();
             SpriteUtil.transitionLayouts(DeviceManager.getGraphicsQueue().getCommandBuffer().getHandle());
             DeviceManager.getGraphicsQueue().endRecordingAndSubmit();
         }

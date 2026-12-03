@@ -6,6 +6,7 @@ import net.vulkanmod.gl.GlVertexArray;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL20C;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.NativeType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -100,17 +101,67 @@ public class GL20M {
 
     @Overwrite(remap = false)
     public static void glShaderSource(@NativeType("GLuint") int shader, @NativeType("GLchar const **") CharSequence... strings) {
-        GlProgram.shaderSource(shader, strings != null && strings.length > 0 ? strings[0] : "");
+        if (strings == null || strings.length == 0) {
+            GlProgram.shaderSource(shader, "");
+            return;
+        }
+        if (strings.length == 1) {
+            GlProgram.shaderSource(shader, strings[0] != null ? strings[0] : "");
+            return;
+        }
+        StringBuilder source = new StringBuilder();
+        for (CharSequence part : strings) {
+            if (part != null) {
+                source.append(part);
+            }
+        }
+        GlProgram.shaderSource(shader, source);
     }
 
     @Overwrite(remap = false)
     public static void glShaderSource(@NativeType("GLuint") int shader, @NativeType("GLchar const **") PointerBuffer strings, @NativeType("GLint const *") IntBuffer length) {
-        GlProgram.shaderSource(shader, "");
+        if (strings == null || !strings.hasRemaining()) {
+            GlProgram.shaderSource(shader, "");
+            return;
+        }
+        StringBuilder source = new StringBuilder();
+        int start = strings.position();
+        int count = strings.remaining();
+        int lenPos = length != null ? length.position() : 0;
+        int lenRem = length != null ? length.remaining() : 0;
+        for (int i = 0; i < count; i++) {
+            long address = strings.get(start + i);
+            if (address == 0L) {
+                continue;
+            }
+            int len = (length != null && i < lenRem) ? length.get(lenPos + i) : -1;
+            source.append(len < 0
+                    ? MemoryUtil.memUTF8(address)
+                    : MemoryUtil.memUTF8(MemoryUtil.memByteBuffer(address, len)));
+        }
+        GlProgram.shaderSource(shader, source);
     }
 
     @Overwrite(remap = false)
     public static void glShaderSource(@NativeType("GLuint") int shader, @NativeType("GLchar const **") PointerBuffer strings, @NativeType("GLint const *") int[] length) {
-        GlProgram.shaderSource(shader, "");
+        if (strings == null || !strings.hasRemaining()) {
+            GlProgram.shaderSource(shader, "");
+            return;
+        }
+        StringBuilder source = new StringBuilder();
+        int start = strings.position();
+        int count = strings.remaining();
+        for (int i = 0; i < count; i++) {
+            long address = strings.get(start + i);
+            if (address == 0L) {
+                continue;
+            }
+            int len = (length != null && i < length.length) ? length[i] : -1;
+            source.append(len < 0
+                    ? MemoryUtil.memUTF8(address)
+                    : MemoryUtil.memUTF8(MemoryUtil.memByteBuffer(address, len)));
+        }
+        GlProgram.shaderSource(shader, source);
     }
 
     @Overwrite(remap = false)
@@ -332,10 +383,12 @@ public class GL20M {
 
     @Overwrite(remap = false)
     public static void glUniform2i(@NativeType("GLint") int location, @NativeType("GLint") int v0, @NativeType("GLint") int v1) {
+        GlProgram.uniform2i(location, v0, v1);
     }
 
     @Overwrite(remap = false)
     public static void glUniform4i(@NativeType("GLint") int location, @NativeType("GLint") int v0, @NativeType("GLint") int v1, @NativeType("GLint") int v2, @NativeType("GLint") int v3) {
+        GlProgram.uniform4i(location, v0, v1, v2, v3);
     }
 
     @Overwrite(remap = false)
@@ -350,16 +403,12 @@ public class GL20M {
 
     @Overwrite(remap = false)
     public static void glUniform1iv(@NativeType("GLint") int location, @NativeType("GLint const *") IntBuffer value) {
-        if (value != null && value.remaining() >= 1) {
-            GlProgram.uniform1i(location, value.get(value.position()));
-        }
+        GlProgram.uniformiv(location, 1, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform1iv(@NativeType("GLint") int location, @NativeType("GLint const *") int[] value) {
-        if (value != null && value.length >= 1) {
-            GlProgram.uniform1i(location, value[0]);
-        }
+        GlProgram.uniformiv(location, 1, value);
     }
 
     @Overwrite(remap = false)
@@ -378,10 +427,12 @@ public class GL20M {
 
     @Overwrite(remap = false)
     public static void glUniform2iv(@NativeType("GLint") int location, @NativeType("GLint const *") IntBuffer value) {
+        GlProgram.uniformiv(location, 2, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform2iv(@NativeType("GLint") int location, @NativeType("GLint const *") int[] value) {
+        GlProgram.uniformiv(location, 2, value);
     }
 
     @Overwrite(remap = false)
@@ -400,16 +451,12 @@ public class GL20M {
 
     @Overwrite(remap = false)
     public static void glUniform3iv(@NativeType("GLint") int location, @NativeType("GLint const *") IntBuffer value) {
-        if (value != null && value.remaining() >= 3) {
-            GlProgram.uniform3i(location, value.get(value.position()), value.get(value.position() + 1), value.get(value.position() + 2));
-        }
+        GlProgram.uniformiv(location, 3, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform3iv(@NativeType("GLint") int location, @NativeType("GLint const *") int[] value) {
-        if (value != null && value.length >= 3) {
-            GlProgram.uniform3i(location, value[0], value[1], value[2]);
-        }
+        GlProgram.uniformiv(location, 3, value);
     }
 
     @Overwrite(remap = false)
@@ -428,10 +475,12 @@ public class GL20M {
 
     @Overwrite(remap = false)
     public static void glUniform4iv(@NativeType("GLint") int location, @NativeType("GLint const *") IntBuffer value) {
+        GlProgram.uniformiv(location, 4, value);
     }
 
     @Overwrite(remap = false)
     public static void glUniform4iv(@NativeType("GLint") int location, @NativeType("GLint const *") int[] value) {
+        GlProgram.uniformiv(location, 4, value);
     }
 
     @Overwrite(remap = false)

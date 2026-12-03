@@ -30,6 +30,7 @@ public abstract class VRenderSystem {
     public static boolean depthTest = true;
     public static boolean depthMask = true;
     public static int depthFun = 515;
+    public static boolean clipDepthZeroToOne = false;
     public static boolean stencilTest = false;
     public static int stencilFunc = GL11.GL_ALWAYS;
     public static int stencilRef = 0;
@@ -311,6 +312,14 @@ public abstract class VRenderSystem {
     public static void depthFunc(int depthFun) {
         VRenderSystem.depthFun = depthFun;
         GlStateManager.DEPTH.func = depthFun;
+    }
+
+    public static void setClipDepthZeroToOne(boolean zeroToOne) {
+        clipDepthZeroToOne = zeroToOne;
+    }
+
+    public static boolean isClipDepthZeroToOne() {
+        return clipDepthZeroToOne;
     }
 
     public static void stencilFunc(int func, int ref, int mask) {

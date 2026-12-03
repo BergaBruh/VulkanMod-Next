@@ -1,6 +1,10 @@
 package net.vulkanmod.vulkan.shader;
 
 public final class SamplerTextureSlot {
+    public static final int EXTERNAL_LOD_ATLAS_SLOT = 13;
+    public static final int EXTERNAL_LOD_LIGHTMAP_SLOT = 14;
+    public static final int EXTERNAL_LOD_COLOR_SLOT = 15;
+
     private SamplerTextureSlot() {
     }
 
@@ -27,7 +31,9 @@ public final class SamplerTextureSlot {
             case "Sampler5" -> 5;
             case "Sampler6" -> 6;
             case "Sampler7" -> 7;
-            case "uLightMap" -> 0;
+            case "uBlockAtlas" -> EXTERNAL_LOD_ATLAS_SLOT;
+            case "uLightMap" -> EXTERNAL_LOD_LIGHTMAP_SLOT;
+            case "ExternalLodColor" -> EXTERNAL_LOD_COLOR_SLOT;
             default -> null;
         };
     }

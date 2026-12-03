@@ -6,8 +6,10 @@ import org.lwjgl.opengl.GL32;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class GlBuffer {
     private static final int GL_COPY_READ_BUFFER_BINDING = 0x8F36;
@@ -18,87 +20,106 @@ public class GlBuffer {
     private static final int GL_BUFFER_MAPPED = 0x88BC;
     private static final int GL_STATIC_DRAW = 0x88E4;
 
-    private static int ID_COUNTER = 1;
+    private static final ByteBuffer EMPTY_DIRECT_BUFFER = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder());
+
+    private static final AtomicInteger ID_COUNTER = new AtomicInteger(1);
     private static final Int2ReferenceOpenHashMap<GlBuffer> map = new Int2ReferenceOpenHashMap<>();
 
-    private static GlBuffer arrayBufferBound;
-    private static GlBuffer pixelPackBufferBound;
-    private static GlBuffer pixelUnpackBufferBound;
-    private static GlBuffer copyReadBufferBound;
-    private static GlBuffer copyWriteBufferBound;
+    private static volatile GlBuffer arrayBufferBound;
+    private static volatile GlBuffer pixelPackBufferBound;
+    private static volatile GlBuffer pixelUnpackBufferBound;
+    private static volatile GlBuffer copyReadBufferBound;
+    private static volatile GlBuffer copyWriteBufferBound;
 
     private static final Int2ReferenceOpenHashMap<GlBuffer> otherTargetBindings = new Int2ReferenceOpenHashMap<>();
 
     public static int glGenBuffers() {
-        int id = ID_COUNTER;
-        map.put(id, new GlBuffer(id));
-        ID_COUNTER++;
-        return id;
+        synchronized (map) {
+            int id = ID_COUNTER.getAndIncrement();
+            while (id <= 0 || map.containsKey(id)) {
+                id = ID_COUNTER.getAndIncrement();
+            }
+            map.put(id, new GlBuffer(id));
+            return id;
+        }
     }
 
     public static void glBindBuffer(int target, int buffer) {
-        GlBuffer glBuffer = map.get(buffer);
+        GlBuffer glBuffer;
+        synchronized (map) {
+            glBuffer = map.get(buffer);
 
-        if (buffer > 0 && glBuffer == null) {
-            glBuffer = new GlBuffer(buffer);
-            map.put(buffer, glBuffer);
-            if (buffer >= ID_COUNTER)
-                ID_COUNTER = buffer + 1;
-        }
+            if (buffer > 0 && glBuffer == null) {
+                glBuffer = new GlBuffer(buffer);
+                map.put(buffer, glBuffer);
+                ID_COUNTER.accumulateAndGet(buffer + 1, Math::max);
+            }
 
-        if (glBuffer != null) {
-            glBuffer.target = target;
-        }
+            if (glBuffer != null) {
+                glBuffer.target = target;
+            }
 
-        switch (target) {
-            case GL32.GL_ARRAY_BUFFER -> arrayBufferBound = glBuffer;
-            case GL32.GL_ELEMENT_ARRAY_BUFFER -> GlVertexArray.bindElementBuffer(glBuffer);
-            case GL32.GL_PIXEL_PACK_BUFFER -> pixelPackBufferBound = glBuffer;
-            case GL32.GL_PIXEL_UNPACK_BUFFER -> pixelUnpackBufferBound = glBuffer;
-            case GL32.GL_COPY_READ_BUFFER -> copyReadBufferBound = glBuffer;
-            case GL32.GL_COPY_WRITE_BUFFER -> copyWriteBufferBound = glBuffer;
-            default -> {
-                if (glBuffer == null) {
-                    otherTargetBindings.remove(target);
-                } else {
-                    otherTargetBindings.put(target, glBuffer);
+            switch (target) {
+                case GL32.GL_ARRAY_BUFFER -> arrayBufferBound = glBuffer;
+                case GL32.GL_ELEMENT_ARRAY_BUFFER -> {
+                    // Bound outside the map lock below.
+                }
+                case GL32.GL_PIXEL_PACK_BUFFER -> pixelPackBufferBound = glBuffer;
+                case GL32.GL_PIXEL_UNPACK_BUFFER -> pixelUnpackBufferBound = glBuffer;
+                case GL32.GL_COPY_READ_BUFFER -> copyReadBufferBound = glBuffer;
+                case GL32.GL_COPY_WRITE_BUFFER -> copyWriteBufferBound = glBuffer;
+                default -> {
+                    if (glBuffer == null) {
+                        otherTargetBindings.remove(target);
+                    } else {
+                        otherTargetBindings.put(target, glBuffer);
+                    }
                 }
             }
+        }
+
+        if (target == GL32.GL_ELEMENT_ARRAY_BUFFER) {
+            GlVertexArray.bindElementBuffer(glBuffer);
         }
     }
 
     public static void glBufferData(int target, ByteBuffer byteBuffer, int usage) {
-        GlBuffer buffer = getRequiredBoundBuffer(target);
-        if (buffer == null) {
-            return;
-        }
-
-        if (byteBuffer == null) {
-            buffer.allocate(0);
-        } else {
-            ByteBuffer src = byteBuffer.slice();
-            buffer.allocate(src.remaining());
-            buffer.data.position(0);
-            buffer.data.put(src);
-            buffer.data.position(0);
-        }
-
-        buffer.version++;
+        bufferData(getRequiredBoundBuffer(target), byteBuffer);
     }
 
     public static void glBufferData(int target, long size, int usage) {
+        bufferData(getRequiredBoundBuffer(target), size);
+    }
+
+    public static void glBufferData(int target, ShortBuffer shortBuffer, int usage) {
+        if (shortBuffer == null) {
+            glBufferData(target, (ByteBuffer) null, usage);
+            return;
+        }
+        if (shortBuffer.isDirect() && shortBuffer.order() == ByteOrder.nativeOrder()) {
+            ByteBuffer byteBuffer = MemoryUtil.memByteBuffer(MemoryUtil.memAddress(shortBuffer), shortBuffer.remaining() * Short.BYTES);
+            glBufferData(target, byteBuffer, usage);
+            return;
+        }
+
         GlBuffer buffer = getRequiredBoundBuffer(target);
         if (buffer == null) {
             return;
         }
 
-        buffer.allocate((int) size);
-        buffer.version++;
-    }
-
-    public static void glBufferData(int target, ShortBuffer shortBuffer, int usage) {
-        ByteBuffer byteBuffer = MemoryUtil.memByteBuffer(MemoryUtil.memAddress(shortBuffer), shortBuffer.remaining() * Short.BYTES);
-        glBufferData(target, byteBuffer, usage);
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            int byteCount = shortBuffer.remaining() * Short.BYTES;
+            buffer.allocate(byteCount);
+            if (byteCount > 0) {
+                buffer.data.position(0);
+                buffer.data.asShortBuffer().put(shortBuffer.duplicate());
+                buffer.data.position(0);
+            }
+            buffer.version++;
+        }
     }
 
     public static void glBufferData(int target, int[] ints, int usage) {
@@ -107,12 +128,19 @@ public class GlBuffer {
             return;
         }
 
-        int size = ints == null ? 0 : ints.length * Integer.BYTES;
-        buffer.allocate(size);
-        if (ints != null) {
-            buffer.data.asIntBuffer().put(ints);
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            int size = ints == null ? 0 : ints.length * Integer.BYTES;
+            buffer.allocate(size);
+            if (ints != null && ints.length > 0) {
+                buffer.data.position(0);
+                buffer.data.asIntBuffer().put(ints);
+                buffer.data.position(0);
+            }
+            buffer.version++;
         }
-        buffer.version++;
     }
 
     public static void glBufferData(int target, float[] floats, int usage) {
@@ -121,12 +149,19 @@ public class GlBuffer {
             return;
         }
 
-        int size = floats == null ? 0 : floats.length * Float.BYTES;
-        buffer.allocate(size);
-        if (floats != null) {
-            buffer.data.asFloatBuffer().put(floats);
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            int size = floats == null ? 0 : floats.length * Float.BYTES;
+            buffer.allocate(size);
+            if (floats != null && floats.length > 0) {
+                buffer.data.position(0);
+                buffer.data.asFloatBuffer().put(floats);
+                buffer.data.position(0);
+            }
+            buffer.version++;
         }
-        buffer.version++;
     }
 
     public static void glBufferSubData(int target, long offset, ByteBuffer byteBuffer) {
@@ -139,28 +174,7 @@ public class GlBuffer {
             return;
         }
 
-        ByteBuffer src = byteBuffer.slice();
-        int end = (int) offset + src.remaining();
-        if (buffer.data == null || end > buffer.data.capacity()) {
-            ByteBuffer oldData = buffer.data;
-            int oldSize = buffer.size;
-            buffer.data = MemoryUtil.memAlloc(end);
-            buffer.size = end;
-            if (oldData != null) {
-                ByteBuffer oldCopy = oldData.duplicate();
-                oldCopy.position(0);
-                oldCopy.limit(oldSize);
-                buffer.data.put(oldCopy);
-                MemoryUtil.memFree(oldData);
-            }
-            buffer.data.position(0);
-        }
-
-        buffer.data.position((int) offset);
-        buffer.data.put(src);
-        buffer.data.position(0);
-        buffer.size = Math.max(buffer.size, end);
-        buffer.version++;
+        glBufferSubDataInto(buffer, offset, byteBuffer.slice());
     }
 
     public static void glBufferStorage(int target, ByteBuffer byteBuffer, int flags) {
@@ -168,29 +182,26 @@ public class GlBuffer {
     }
 
     public static boolean glIsBuffer(int id) {
-        return id == 0 || map.containsKey(id);
+        if (id == 0) {
+            return true;
+        }
+        synchronized (map) {
+            return map.containsKey(id);
+        }
     }
 
     public static ByteBuffer glMapBuffer(int target, int access) {
-        GlBuffer buffer = getRequiredBoundBuffer(target);
-        if (buffer == null) {
-
-            return null;
-        }
-
-        ByteBuffer mappedBuffer = buffer.data;
-        if (mappedBuffer == null) {
-            buffer.allocate(0);
-            mappedBuffer = buffer.data;
-        }
-        mappedBuffer.position(0);
-        return mappedBuffer;
+        return mapBuffer(getRequiredBoundBuffer(target));
     }
 
     public static boolean glUnmapBuffer(int i) {
         GlBuffer buffer = getBoundBuffer(i);
         if (buffer != null) {
-            buffer.version++;
+            synchronized (buffer) {
+                if (!buffer.deleted) {
+                    buffer.version++;
+                }
+            }
         }
         return true;
     }
@@ -202,17 +213,25 @@ public class GlBuffer {
     }
 
     public static void glDeleteBuffers(int id) {
-        var buffer = map.remove(id);
-        if (buffer == null) return;
+        GlBuffer buffer;
+        synchronized (map) {
+            buffer = map.remove(id);
+            if (buffer == null) {
+                return;
+            }
+            if (arrayBufferBound == buffer) arrayBufferBound = null;
+            if (pixelPackBufferBound == buffer) pixelPackBufferBound = null;
+            if (pixelUnpackBufferBound == buffer) pixelUnpackBufferBound = null;
+            if (copyReadBufferBound == buffer) copyReadBufferBound = null;
+            if (copyWriteBufferBound == buffer) copyWriteBufferBound = null;
+            otherTargetBindings.values().removeIf(bound -> bound == buffer);
+        }
 
         GlVertexArray.onBufferDeleted(buffer);
-        if (arrayBufferBound == buffer) arrayBufferBound = null;
-        if (pixelPackBufferBound == buffer) pixelPackBufferBound = null;
-        if (pixelUnpackBufferBound == buffer) pixelUnpackBufferBound = null;
-        if (copyReadBufferBound == buffer) copyReadBufferBound = null;
-        if (copyWriteBufferBound == buffer) copyWriteBufferBound = null;
-        otherTargetBindings.values().removeIf(bound -> bound == buffer);
-        buffer.freeData();
+        synchronized (buffer) {
+            buffer.deleted = true;
+            buffer.freeData();
+        }
         ExternalTerrainRenderBridge.onBufferDeleted(id);
     }
 
@@ -228,9 +247,10 @@ public class GlBuffer {
         return arrayBufferBound;
     }
 
-
     public static GlBuffer getById(int id) {
-        return map.get(id);
+        synchronized (map) {
+            return map.get(id);
+        }
     }
 
     public static GlBuffer getElementArrayBufferBound() {
@@ -268,7 +288,11 @@ public class GlBuffer {
             case GL32.GL_PIXEL_UNPACK_BUFFER -> pixelUnpackBufferBound;
             case GL32.GL_COPY_READ_BUFFER -> copyReadBufferBound;
             case GL32.GL_COPY_WRITE_BUFFER -> copyWriteBufferBound;
-            default -> otherTargetBindings.get(target);
+            default -> {
+                synchronized (map) {
+                    yield otherTargetBindings.get(target);
+                }
+            }
         };
     }
 
@@ -288,85 +312,61 @@ public class GlBuffer {
 
     public static void glGetBufferSubData(int target, long offset, ByteBuffer dest) {
         GlBuffer buffer = getRequiredBoundBuffer(target);
-        if (buffer == null || buffer.data == null || dest == null) {
+        if (buffer == null || dest == null || offset < 0) {
             return;
         }
 
-        int length = Math.min(dest.remaining(), Math.max(buffer.size - (int) offset, 0));
-        if (length <= 0) {
-            return;
-        }
+        synchronized (buffer) {
+            if (buffer.deleted || buffer.data == null) {
+                return;
+            }
+            long available = Math.max((long) buffer.size - offset, 0L);
+            int length = (int) Math.min(dest.remaining(), available);
+            if (length <= 0) {
+                return;
+            }
 
-        ByteBuffer src = buffer.data.duplicate();
-        src.position((int) offset);
-        src.limit((int) offset + length);
-        dest.duplicate().put(src);
+            ByteBuffer src = buffer.data.duplicate();
+            src.position((int) offset);
+            src.limit((int) offset + length);
+            dest.duplicate().put(src);
+        }
     }
 
     public static void glCopyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
-        GlBuffer read = getRequiredBoundBuffer(readTarget);
-        GlBuffer write = getRequiredBoundBuffer(writeTarget);
-        if (read == null || write == null || read.data == null || size <= 0) {
-            return;
-        }
-
-        int length = (int) Math.min(size, Math.max(read.size - (int) readOffset, 0));
-        if (length <= 0) {
-            return;
-        }
-
-        ByteBuffer src = read.data.duplicate();
-        src.position((int) readOffset);
-        src.limit((int) readOffset + length);
-        glBufferSubDataInto(write, writeOffset, src);
+        copyBufferSubDataBetween(getRequiredBoundBuffer(readTarget), getRequiredBoundBuffer(writeTarget), readOffset, writeOffset, size);
     }
 
     public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access) {
-        GlBuffer buffer = getRequiredBoundBuffer(target);
-        if (buffer == null) {
-
+        if (offset < 0 || length <= 0 || offset + length > Integer.MAX_VALUE) {
             return null;
         }
+        return mapBufferRange(getRequiredBoundBuffer(target), offset, length);
+    }
 
-        int end = (int) (offset + length);
-        if (buffer.data == null || end > buffer.data.capacity()) {
-            buffer.growPreservingData(end);
-        }
+    public static void flushMappedBufferRange(int target, long offset, long length) {
+        flushMappedRange(getBoundBuffer(target), offset, length);
+    }
 
-        return MemoryUtil.memByteBuffer(MemoryUtil.memAddress0(buffer.data) + offset, (int) length);
+    public static void flushMappedNamedBufferRange(int id, long offset, long length) {
+        flushMappedRange(getById(id), offset, length);
     }
 
     public static void namedBufferData(int id, ByteBuffer byteBuffer, int usage) {
-        GlBuffer buffer = map.get(id);
-        if (buffer == null) {
-            return;
-        }
-
-        if (byteBuffer == null) {
-            buffer.allocate(0);
-        } else {
-            ByteBuffer src = byteBuffer.slice();
-            buffer.allocate(src.remaining());
-            buffer.data.position(0);
-            buffer.data.put(src);
-            buffer.data.position(0);
-        }
-        buffer.version++;
+        bufferData(getById(id), byteBuffer);
     }
 
     public static void namedBufferData(int id, long size, int usage) {
-        GlBuffer buffer = map.get(id);
-        if (buffer == null) {
-            return;
-        }
-
-        buffer.allocate((int) size);
-        buffer.version++;
+        bufferData(getById(id), size);
     }
 
     public static void namedBufferSubData(int id, long offset, ByteBuffer byteBuffer) {
-        GlBuffer buffer = map.get(id);
-        if (buffer == null || byteBuffer == null) {
+        if (byteBuffer == null) {
+            return;
+        }
+
+        GlBuffer buffer = getById(id);
+        if (buffer == null) {
             return;
         }
 
@@ -374,60 +374,191 @@ public class GlBuffer {
     }
 
     public static ByteBuffer mapNamedBufferRange(int id, long offset, long length) {
-        GlBuffer buffer = map.get(id);
-        if (buffer == null || length <= 0) {
+        if (offset < 0 || length <= 0 || offset + length > Integer.MAX_VALUE) {
             return null;
         }
-
-        int end = (int) (offset + length);
-        if (buffer.data == null || end > buffer.data.capacity()) {
-            buffer.growPreservingData(end);
-        }
-
-        return MemoryUtil.memByteBuffer(MemoryUtil.memAddress0(buffer.data) + offset, (int) length);
+        return mapBufferRange(getById(id), offset, length);
     }
 
     public static void copyNamedBufferSubData(int readId, int writeId, long readOffset, long writeOffset, long size) {
-        GlBuffer read = map.get(readId);
-        GlBuffer write = map.get(writeId);
-        if (read == null || write == null || read.data == null || size <= 0) {
-            return;
-        }
-
-        int length = (int) Math.min(size, Math.max(read.size - (int) readOffset, 0));
-        if (length <= 0) {
-            return;
-        }
-
-        ByteBuffer src = read.data.duplicate();
-        src.position((int) readOffset);
-        src.limit((int) readOffset + length);
-        glBufferSubDataInto(write, writeOffset, src);
+        copyBufferSubDataBetween(getById(readId), getById(writeId), readOffset, writeOffset, size);
     }
 
     public static ByteBuffer mapNamedBuffer(int id) {
-        GlBuffer buffer = map.get(id);
-        if (buffer == null) {
-            return null;
-        }
-
-        if (buffer.data == null) {
-            buffer.allocate(0);
-        }
-        buffer.data.position(0);
-        return buffer.data;
+        return mapBuffer(getById(id));
     }
 
     public static boolean unmapNamedBuffer(int id) {
-        GlBuffer buffer = map.get(id);
+        GlBuffer buffer = getById(id);
         if (buffer != null) {
-            buffer.version++;
+            synchronized (buffer) {
+                if (!buffer.deleted) {
+                    buffer.version++;
+                }
+            }
         }
         return true;
     }
 
+    private static void bufferData(GlBuffer buffer, ByteBuffer byteBuffer) {
+        if (buffer == null) {
+            return;
+        }
+
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            if (byteBuffer == null) {
+                buffer.allocate(0);
+            } else {
+                ByteBuffer src = byteBuffer.slice();
+                buffer.allocate(src.remaining());
+                buffer.data.position(0);
+                buffer.data.put(src);
+                buffer.data.position(0);
+            }
+            buffer.version++;
+        }
+    }
+
+    private static void bufferData(GlBuffer buffer, long size) {
+        if (buffer == null) {
+            return;
+        }
+
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            buffer.allocate((int) Math.max(0L, Math.min(size, Integer.MAX_VALUE)));
+            buffer.version++;
+        }
+    }
+
+    private static ByteBuffer mapBuffer(GlBuffer buffer) {
+        if (buffer == null) {
+            return null;
+        }
+
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return null;
+            }
+            if (buffer.data == null) {
+                buffer.allocate(0);
+            }
+            ByteBuffer view = buffer.data.duplicate().order(buffer.data.order());
+            view.position(0);
+            return view;
+        }
+    }
+
+    private static ByteBuffer mapBufferRange(GlBuffer buffer, long offset, long length) {
+        if (buffer == null) {
+            return null;
+        }
+
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return null;
+            }
+            int end = (int) (offset + length);
+            if (buffer.data == null || end > buffer.data.capacity()) {
+                buffer.growPreservingData(end);
+            } else if (end > buffer.size) {
+                buffer.size = end;
+            }
+            return MemoryUtil.memByteBuffer(MemoryUtil.memAddress0(buffer.data) + offset, (int) length);
+        }
+    }
+
+    private static void flushMappedRange(GlBuffer buffer, long offset, long length) {
+        if (buffer == null) {
+            return;
+        }
+
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            if (offset >= 0 && length > 0 && offset + length <= Integer.MAX_VALUE && buffer.data != null) {
+                int end = (int) Math.min(offset + length, buffer.data.capacity());
+                if (end > buffer.size) {
+                    buffer.size = end;
+                }
+            }
+            buffer.version++;
+        }
+    }
+
+    private static void copyBufferSubDataBetween(GlBuffer read, GlBuffer write, long readOffset, long writeOffset, long size) {
+        if (read == null || write == null || size <= 0 || readOffset < 0 || writeOffset < 0) {
+            return;
+        }
+
+        if (read == write) {
+            synchronized (read) {
+                if (read.deleted || read.data == null) {
+                    return;
+                }
+                int length = (int) Math.min(size, Math.max((long) read.size - readOffset, 0L));
+                if (length <= 0 || writeOffset + length > Integer.MAX_VALUE) {
+                    return;
+                }
+                ByteBuffer temp = MemoryUtil.memAlloc(length);
+                try {
+                    ByteBuffer src = read.data.duplicate();
+                    src.position((int) readOffset);
+                    src.limit((int) readOffset + length);
+                    temp.put(src);
+                    temp.flip();
+                    glBufferSubDataLocked(write, writeOffset, temp);
+                } finally {
+                    MemoryUtil.memFree(temp);
+                }
+            }
+            return;
+        }
+
+        GlBuffer first = read.id < write.id ? read : write;
+        GlBuffer second = read.id < write.id ? write : read;
+        synchronized (first) {
+            synchronized (second) {
+                if (read.deleted || write.deleted || read.data == null) {
+                    return;
+                }
+                int length = (int) Math.min(size, Math.max((long) read.size - readOffset, 0L));
+                if (length <= 0) {
+                    return;
+                }
+                ByteBuffer src = read.data.duplicate();
+                src.position((int) readOffset);
+                src.limit((int) readOffset + length);
+                glBufferSubDataLocked(write, writeOffset, src);
+            }
+        }
+    }
+
     private static void glBufferSubDataInto(GlBuffer buffer, long offset, ByteBuffer src) {
-        int end = (int) offset + src.remaining();
+        if (buffer == null || src == null || offset < 0) {
+            return;
+        }
+
+        synchronized (buffer) {
+            if (buffer.deleted) {
+                return;
+            }
+            glBufferSubDataLocked(buffer, offset, src);
+        }
+    }
+
+    private static void glBufferSubDataLocked(GlBuffer buffer, long offset, ByteBuffer src) {
+        long endLong = offset + src.remaining();
+        if (endLong > Integer.MAX_VALUE) {
+            return;
+        }
+        int end = (int) endLong;
         if (buffer.data == null || end > buffer.data.capacity()) {
             buffer.growPreservingData(end);
         }
@@ -440,9 +571,10 @@ public class GlBuffer {
     }
 
     int id;
-    int target;
-    int size;
-    int version;
+    volatile int target;
+    volatile int size;
+    volatile int version;
+    private boolean deleted;
 
     ByteBuffer data;
 
@@ -454,23 +586,28 @@ public class GlBuffer {
         if (this.data != null)
             this.freeData();
 
-        this.size = Math.max(size, 0);
-        this.data = MemoryUtil.memAlloc(this.size);
+        int targetSize = Math.max(size, 0);
+        this.data = MemoryUtil.memAlloc(targetSize);
+        this.size = targetSize;
     }
 
     private void growPreservingData(int capacity) {
+        int targetCapacity = Math.max(capacity, 0);
         ByteBuffer oldData = this.data;
-        int oldSize = this.size;
-        this.data = MemoryUtil.memAlloc(capacity);
-        this.size = capacity;
+        int oldSize = Math.min(this.size, oldData != null ? oldData.capacity() : 0);
+        ByteBuffer newData = MemoryUtil.memAlloc(targetCapacity);
         if (oldData != null) {
-            ByteBuffer oldCopy = oldData.duplicate();
-            oldCopy.position(0);
-            oldCopy.limit(oldSize);
-            this.data.put(oldCopy);
+            if (oldSize > 0) {
+                ByteBuffer oldCopy = oldData.duplicate();
+                oldCopy.position(0);
+                oldCopy.limit(Math.min(oldSize, targetCapacity));
+                newData.put(oldCopy);
+            }
             MemoryUtil.memFree(oldData);
         }
-        this.data.position(0);
+        newData.position(0);
+        this.data = newData;
+        this.size = targetCapacity;
     }
 
     public int getId() {
@@ -485,9 +622,9 @@ public class GlBuffer {
         return version;
     }
 
-    public ByteBuffer copyData() {
-        if (this.data == null) {
-            return ByteBuffer.allocateDirect(0);
+    public synchronized ByteBuffer copyData() {
+        if (this.deleted || this.data == null) {
+            return EMPTY_DIRECT_BUFFER.duplicate();
         }
 
         ByteBuffer copy = this.data.duplicate();

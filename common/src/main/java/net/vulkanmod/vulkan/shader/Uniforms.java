@@ -55,6 +55,12 @@ public class Uniforms {
         if (ExternalRenderPathSupport.isExternalLodBridgeEnabled()) {
             vec4f_uniformMap.put("ExternalLodModelOffsetAndYOffset", ExternalTerrainRenderBridge::getModelOffsetAndYOffset);
             vec4f_uniformMap.put("ExternalLodRenderParams", ExternalTerrainRenderBridge::getRenderParams);
+            vec4f_uniformMap.put("ExternalLodFogColor", ExternalTerrainRenderBridge::getFogColor);
+            vec4f_uniformMap.put("ExternalLodFogParams", ExternalTerrainRenderBridge::getFogParams);
+            vec4f_uniformMap.put("ExternalLodFogConfig", ExternalTerrainRenderBridge::getFogConfig);
+            vec4f_uniformMap.put("ExternalLodHeightFogParams", ExternalTerrainRenderBridge::getHeightFogParams);
+            vec4f_uniformMap.put("ExternalLodHeightFogConfig", ExternalTerrainRenderBridge::getHeightFogConfig);
+            vec4f_uniformMap.put("ExternalLodNoiseParams", ExternalTerrainRenderBridge::getNoiseParams);
         }
 
     }

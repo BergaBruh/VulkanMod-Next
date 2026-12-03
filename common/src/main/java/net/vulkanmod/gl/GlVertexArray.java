@@ -22,9 +22,13 @@ public final class GlVertexArray {
                             int stride, long offset, GlBuffer buffer, int divisor) {
     }
 
+    private static final int EXTERNAL_LOD_VERTEX_SIZE_BYTES = 16;
+
     private static final class ArrayState {
         final Int2ObjectOpenHashMap<AttributeState> attributes = new Int2ObjectOpenHashMap<>();
         GlBuffer elementBuffer;
+        boolean externalLodLayoutDirty = true;
+        boolean externalLodLayoutValid = true;
     }
 
     private static final class AttributeState {
@@ -101,6 +105,58 @@ public final class GlVertexArray {
         return List.copyOf(attributes);
     }
 
+    public static GlBuffer resolveExternalLodVertexBuffer(GlBuffer fallbackArrayBuffer) {
+        ArrayState state = STATES.get(boundId);
+        if (state == null || state.attributes.isEmpty()) {
+            return fallbackArrayBuffer;
+        }
+        AttributeState attr0 = state.attributes.get(0);
+        if (attr0 != null && attr0.enabled) {
+            return attr0.buffer != null ? attr0.buffer : fallbackArrayBuffer;
+        }
+        for (int index = 1; index < MAX_ATTRIBUTES; index++) {
+            AttributeState attr = state.attributes.get(index);
+            if (attr != null && attr.enabled) {
+                return attr.buffer != null ? attr.buffer : fallbackArrayBuffer;
+            }
+        }
+        return fallbackArrayBuffer;
+    }
+
+    public static boolean isCompatibleExternalLodLayout(long vertexBufferBytes) {
+        if (vertexBufferBytes <= 0L || (vertexBufferBytes % EXTERNAL_LOD_VERTEX_SIZE_BYTES) != 0L) {
+            return false;
+        }
+        ArrayState state = STATES.get(boundId);
+        if (state == null || state.attributes.isEmpty()) {
+            return true;
+        }
+        if (state.externalLodLayoutDirty) {
+            boolean valid = true;
+            for (int index = 0; index < MAX_ATTRIBUTES; index++) {
+                AttributeState attr = state.attributes.get(index);
+                if (attr == null || !attr.enabled) {
+                    continue;
+                }
+                if (attr.stride != 0 && attr.stride != EXTERNAL_LOD_VERTEX_SIZE_BYTES) {
+                    valid = false;
+                    break;
+                }
+                if (attr.divisor != 0) {
+                    valid = false;
+                    break;
+                }
+                if (index == 0 && (attr.offset != 0L || attr.type == GL_FLOAT || attr.type == GL_DOUBLE)) {
+                    valid = false;
+                    break;
+                }
+            }
+            state.externalLodLayoutValid = valid;
+            state.externalLodLayoutDirty = false;
+        }
+        return state.externalLodLayoutValid;
+    }
+
     public static GlBuffer elementBuffer() {
         ArrayState state = STATES.get(boundId);
         return state == null ? null : state.elementBuffer;
@@ -120,11 +176,19 @@ public final class GlVertexArray {
     }
 
     public static void enableVertexAttribArray(int index) {
-        if (validIndex(index)) attribute(boundId, index).enabled = true;
+        if (validIndex(index)) {
+            ArrayState state = state(boundId);
+            attribute(state, index).enabled = true;
+            state.externalLodLayoutDirty = true;
+        }
     }
 
     public static void disableVertexAttribArray(int index) {
-        if (validIndex(index)) attribute(boundId, index).enabled = false;
+        if (validIndex(index)) {
+            ArrayState state = state(boundId);
+            attribute(state, index).enabled = false;
+            state.externalLodLayoutDirty = true;
+        }
     }
 
     public static void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long offset) {
@@ -143,7 +207,8 @@ public final class GlVertexArray {
                     "Invalid or unsupported vertex attribute format; pointer definition skipped");
             return;
         }
-        AttributeState attribute = attribute(boundId, index);
+        ArrayState state = state(boundId);
+        AttributeState attribute = attribute(state, index);
         attribute.size = size;
         attribute.type = type;
         attribute.normalized = normalized;
@@ -152,6 +217,7 @@ public final class GlVertexArray {
         attribute.offset = offset;
 
         attribute.buffer = GlBuffer.getArrayBufferBound();
+        state.externalLodLayoutDirty = true;
     }
 
     public static void unsupportedClientPointer() {
@@ -179,8 +245,8 @@ public final class GlVertexArray {
         return STATES.computeIfAbsent(array, ignored -> new ArrayState());
     }
 
-    private static AttributeState attribute(int array, int index) {
-        return state(array).attributes.computeIfAbsent(index, ignored -> new AttributeState());
+    private static AttributeState attribute(ArrayState state, int index) {
+        return state.attributes.computeIfAbsent(index, ignored -> new AttributeState());
     }
 
     public static void vertexAttribDivisor(int index, int divisor) {
@@ -195,7 +261,9 @@ public final class GlVertexArray {
                     "Vertex attribute divisor exceeds the supported signed range; operation skipped");
             return;
         }
-        attribute(array, index).divisor = divisor;
+        ArrayState state = state(array);
+        attribute(state, index).divisor = divisor;
+        state.externalLodLayoutDirty = true;
     }
 
     public static int getVertexAttribDivisor(int index) {

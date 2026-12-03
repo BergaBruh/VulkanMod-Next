@@ -1,6 +1,7 @@
 package net.vulkanmod.gl;
 
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.compat.gl.GlPixelStore;
 import net.vulkanmod.compat.gl.TextureUnitLimits;
 import net.vulkanmod.vulkan.memory.MemoryManager;
@@ -664,7 +665,10 @@ public class GlTexture {
     private void retireDeletedImageIfUnreferenced() {
         if (this.deleted && !this.deletedImageRetired && this.framebufferAttachmentReferences == 0) {
             this.deletedImageRetired = true;
-            if (this.vulkanImage != null) MemoryManager.getInstance().addToFreeable(this.vulkanImage);
+            if (this.vulkanImage != null) {
+                ExternalTerrainRenderBridge.onTextureImageInvalidated(this.vulkanImage);
+                MemoryManager.getInstance().addToFreeable(this.vulkanImage);
+            }
         }
     }
 
@@ -717,7 +721,10 @@ public class GlTexture {
                     .addUsage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
                     .createVulkanImage();
         publishVulkanImage(replacement);
-        if (previous != null) previous.free();
+        if (previous != null) {
+            ExternalTerrainRenderBridge.onTextureImageInvalidated(previous);
+            previous.free();
+        }
     }
 
     void updateSampler() {

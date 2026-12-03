@@ -6,6 +6,8 @@ import net.vulkanmod.compat.gl.GlCapabilityState;
 import net.vulkanmod.compat.gl.GlIntegerState;
 import net.vulkanmod.compat.gl.GlPatchState;
 import net.vulkanmod.compat.gl.GlPixelStore;
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.gl.GlBuffer;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.gl.GlProgram;
@@ -21,6 +23,12 @@ import net.vulkanmod.mixin.compatibility.gl.GL40M;
 import net.vulkanmod.mixin.compatibility.gl.GL41M;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
+import net.vulkanmod.vulkan.framebuffer.Framebuffer;
+import net.vulkanmod.vulkan.framebuffer.RenderPass;
+import net.vulkanmod.vulkan.texture.VulkanImage;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -1327,9 +1335,9 @@ public final class GlFunctionRegistry {
         fn("glUniform2f", "V:iff", (ret, args) -> GlProgram.uniform2f(argI(args, 0), argF(args, 1), argF(args, 2)));
         fn("glUniform3f", "V:ifff", (ret, args) -> GlProgram.uniform3f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3)));
         fn("glUniform4f", "V:iffff", (ret, args) -> GlProgram.uniform4f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3), argF(args, 4)));
-        noop("glUniform2i", "V:iii");
+        fn("glUniform2i", "V:iii", (ret, args) -> GlProgram.uniform2i(argI(args, 0), argI(args, 1), argI(args, 2)));
         fn("glUniform3i", "V:iiii", (ret, args) -> GlProgram.uniform3i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
-        noop("glUniform4i", "V:iiiii");
+        fn("glUniform4i", "V:iiiii", (ret, args) -> GlProgram.uniform4i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argI(args, 4)));
         fn("glUniform1fv", "V:iip", (ret, args) ->
                 GlProgram.uniform1fv(argI(args, 0), argI(args, 1), argP(args, 2)));
         fn("glUniform2fv", "V:iip", (ret, args) -> {
@@ -1352,15 +1360,14 @@ public final class GlFunctionRegistry {
                         MemoryUtil.memGetFloat(value + 8), MemoryUtil.memGetFloat(value + 12));
             }
         });
-        fn("glUniform1iv", "V:iip", (ret, args) -> {
-            long value = argP(args, 2);
-            if (argI(args, 1) >= 1 && value != 0) {
-                GlProgram.uniform1i(argI(args, 0), MemoryUtil.memGetInt(value));
-            }
-        });
-        noop("glUniform2iv", "V:iip");
-        noop("glUniform3iv", "V:iip");
-        noop("glUniform4iv", "V:iip");
+        fn("glUniform1iv", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 1, argI(args, 1), argP(args, 2)));
+        fn("glUniform2iv", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 2, argI(args, 1), argP(args, 2)));
+        fn("glUniform3iv", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 3, argI(args, 1), argP(args, 2)));
+        fn("glUniform4iv", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 4, argI(args, 1), argP(args, 2)));
         noop("glUniformMatrix2fv", "V:iibp");
         fn("glUniformMatrix3fv", "V:iibp", (ret, args) ->
                 GlProgram.uniformMatrix3fv(argI(args, 0), argI(args, 1), argB(args, 2), argP(args, 3)));
@@ -1476,14 +1483,14 @@ public final class GlFunctionRegistry {
             var mapped = GlBuffer.glMapBufferRange(argI(args, 0), argL(args, 1), argL(args, 2), argI(args, 3));
             retP(ret, mapped == null ? 0L : MemoryUtil.memAddress(mapped));
         });
-        noop("glFlushMappedBufferRange", "V:ill");
+        fn("glFlushMappedBufferRange", "V:ill", (ret, args) -> GlBuffer.flushMappedBufferRange(argI(args, 0), argL(args, 1), argL(args, 2)));
         fn("glBindBufferBase", "V:iii", (ret, args) -> GlBuffer.glBindBuffer(argI(args, 0), argI(args, 2)));
         fn("glBindBufferRange", "V:iiill", (ret, args) -> GlBuffer.glBindBuffer(argI(args, 0), argI(args, 2)));
 
-        noop("glClearBufferiv", "V:iip");
-        noop("glClearBufferuiv", "V:iip");
-        noop("glClearBufferfv", "V:iip");
-        noop("glClearBufferfi", "V:iifi");
+        fn("glClearBufferiv", "V:iip", (ret, args) -> clearBufferiv(argI(args, 0), argI(args, 1), argP(args, 2)));
+        fn("glClearBufferuiv", "V:iip", (ret, args) -> clearBufferuiv(argI(args, 0), argI(args, 1), argP(args, 2)));
+        fn("glClearBufferfv", "V:iip", (ret, args) -> clearBufferfv(argI(args, 0), argI(args, 1), argP(args, 2)));
+        fn("glClearBufferfi", "V:iifi", (ret, args) -> clearBufferfi(argI(args, 0), argI(args, 1), argF(args, 2), argI(args, 3)));
         noop("glColorMaski", "V:ibbbb");
         noop("glEnablei", "V:ii");
         noop("glDisablei", "V:ii");
@@ -1519,12 +1526,8 @@ public final class GlFunctionRegistry {
                 MemoryUtil.memPutInt(params, GlVertexArray.getVertexAttribi(argI(args, 0), argI(args, 1)));
             }
         });
-        fn("glGetUniformuiv", "V:iip", (ret, args) -> {
-            long params = argP(args, 2);
-            if (params != 0) {
-                MemoryUtil.memPutInt(params, 0);
-            }
-        });
+        fn("glGetUniformuiv", "V:iip", (ret, args) ->
+                GlProgram.getUniformiv(argI(args, 0), argI(args, 1), argP(args, 2)));
         noop("glTexParameterIiv", "V:iip");
         noop("glTexParameterIuiv", "V:iip");
         fn("glGetTexParameterIiv", "V:iip", (ret, args) -> {
@@ -1539,14 +1542,14 @@ public final class GlFunctionRegistry {
                 MemoryUtil.memPutInt(params, 0);
             }
         });
-        noop("glUniform1ui", "V:ii");
-        noop("glUniform2ui", "V:iii");
-        noop("glUniform3ui", "V:iiii");
-        noop("glUniform4ui", "V:iiiii");
-        noop("glUniform1uiv", "V:iip");
-        noop("glUniform2uiv", "V:iip");
-        noop("glUniform3uiv", "V:iip");
-        noop("glUniform4uiv", "V:iip");
+        fn("glUniform1ui", "V:ii", (ret, args) -> GlProgram.uniform1ui(argI(args, 0), argI(args, 1)));
+        fn("glUniform2ui", "V:iii", (ret, args) -> GlProgram.uniform2ui(argI(args, 0), argI(args, 1), argI(args, 2)));
+        fn("glUniform3ui", "V:iiii", (ret, args) -> GlProgram.uniform3ui(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
+        fn("glUniform4ui", "V:iiiii", (ret, args) -> GlProgram.uniform4ui(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argI(args, 4)));
+        fn("glUniform1uiv", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 1, argI(args, 1), argP(args, 2)));
+        fn("glUniform2uiv", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 2, argI(args, 1), argP(args, 2)));
+        fn("glUniform3uiv", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 3, argI(args, 1), argP(args, 2)));
+        fn("glUniform4uiv", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 4, argI(args, 1), argP(args, 2)));
         noop("glBeginTransformFeedback", "V:i");
         noop("glEndTransformFeedback", "V:");
         noop("glTransformFeedbackVaryings", "V:iipi");
@@ -2060,7 +2063,7 @@ public final class GlFunctionRegistry {
             var mapped = GlBuffer.mapNamedBufferRange(argI(args, 0), argL(args, 1), argL(args, 2));
             retP(ret, mapped == null ? 0L : MemoryUtil.memAddress(mapped));
         });
-        noop("glFlushMappedNamedBufferRange", "V:ill");
+        fn("glFlushMappedNamedBufferRange", "V:ill", (ret, args) -> GlBuffer.flushMappedNamedBufferRange(argI(args, 0), argL(args, 1), argL(args, 2)));
         fn("glCopyNamedBufferSubData", "V:iilll", (ret, args) -> GlBuffer.copyNamedBufferSubData(argI(args, 0),
                 argI(args, 1), argL(args, 2), argL(args, 3), argL(args, 4)));
         noop("glClearNamedBufferData", "V:iiiip");
@@ -2616,7 +2619,7 @@ public final class GlFunctionRegistry {
         fn("glGetnUniformi", "I:ii", (ret, args) -> retI(ret, 0));
         fn("glGetnUniformuiv", "V:iiip", (ret, args) -> zeroBytes(argP(args, 3), argI(args, 2)));
         fn("glGetnUniformui", "I:ii", (ret, args) -> retI(ret, 0));
-        noop("glClipControl", "V:ii");
+        fn("glClipControl", "V:ii", (ret, args) -> VRenderSystem.setClipDepthZeroToOne(argI(args, 1) == GL45.GL_ZERO_TO_ONE));
     }
 
     private static void registerExtensionAliases() {
@@ -2791,9 +2794,9 @@ public final class GlFunctionRegistry {
         fn("glUniform3fARB", "V:ifff", (ret, args) -> GlProgram.uniform3f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3)));
         fn("glUniform4fARB", "V:iffff", (ret, args) -> GlProgram.uniform4f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3), argF(args, 4)));
         fn("glUniform1iARB", "V:ii", (ret, args) -> GlProgram.uniform1i(argI(args, 0), argI(args, 1)));
-        noop("glUniform2iARB", "V:iii");
+        fn("glUniform2iARB", "V:iii", (ret, args) -> GlProgram.uniform2i(argI(args, 0), argI(args, 1), argI(args, 2)));
         fn("glUniform3iARB", "V:iiii", (ret, args) -> GlProgram.uniform3i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
-        noop("glUniform4iARB", "V:iiiii");
+        fn("glUniform4iARB", "V:iiiii", (ret, args) -> GlProgram.uniform4i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argI(args, 4)));
         fn("glUniform1fvARB", "V:iip", (ret, args) ->
                 GlProgram.uniform1fv(argI(args, 0), argI(args, 1), argP(args, 2)));
         fn("glUniform2fvARB", "V:iip", (ret, args) -> {
@@ -2816,15 +2819,14 @@ public final class GlFunctionRegistry {
                         MemoryUtil.memGetFloat(value + 8), MemoryUtil.memGetFloat(value + 12));
             }
         });
-        fn("glUniform1ivARB", "V:iip", (ret, args) -> {
-            long value = argP(args, 2);
-            if (argI(args, 1) >= 1 && value != 0) {
-                GlProgram.uniform1i(argI(args, 0), MemoryUtil.memGetInt(value));
-            }
-        });
-        noop("glUniform2ivARB", "V:iip");
-        noop("glUniform3ivARB", "V:iip");
-        noop("glUniform4ivARB", "V:iip");
+        fn("glUniform1ivARB", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 1, argI(args, 1), argP(args, 2)));
+        fn("glUniform2ivARB", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 2, argI(args, 1), argP(args, 2)));
+        fn("glUniform3ivARB", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 3, argI(args, 1), argP(args, 2)));
+        fn("glUniform4ivARB", "V:iip", (ret, args) ->
+                GlProgram.uniformiv(argI(args, 0), 4, argI(args, 1), argP(args, 2)));
         noop("glUniformMatrix2fvARB", "V:iibp");
         fn("glUniformMatrix3fvARB", "V:iibp", (ret, args) ->
                 GlProgram.uniformMatrix3fv(argI(args, 0), argI(args, 1), argB(args, 2), argP(args, 3)));
@@ -2992,7 +2994,7 @@ public final class GlFunctionRegistry {
             var mapped = GlBuffer.mapNamedBufferRange(argI(args, 0), argL(args, 1), argL(args, 2));
             retP(ret, mapped == null ? 0L : MemoryUtil.memAddress(mapped));
         });
-        noop("glFlushMappedNamedBufferRangeEXT", "V:ill");
+        fn("glFlushMappedNamedBufferRangeEXT", "V:ill", (ret, args) -> GlBuffer.flushMappedNamedBufferRange(argI(args, 0), argL(args, 1), argL(args, 2)));
         fn("glNamedCopyBufferSubDataEXT", "V:iilll", (ret, args) -> GlBuffer.copyNamedBufferSubData(argI(args, 0),
                 argI(args, 1), argL(args, 2), argL(args, 3), argL(args, 4)));
 
@@ -3152,14 +3154,14 @@ public final class GlFunctionRegistry {
             }
         });
         fn("glGetVertexAttribIuiEXT", "I:ii", (ret, args) -> retI(ret, GlVertexArray.getVertexAttribi(argI(args, 0), argI(args, 1))));
-        noop("glUniform1uiEXT", "V:ii");
-        noop("glUniform2uiEXT", "V:iii");
-        noop("glUniform3uiEXT", "V:iiii");
-        noop("glUniform4uiEXT", "V:iiiii");
-        noop("glUniform1uivEXT", "V:iip");
-        noop("glUniform2uivEXT", "V:iip");
-        noop("glUniform3uivEXT", "V:iip");
-        noop("glUniform4uivEXT", "V:iip");
+        fn("glUniform1uiEXT", "V:ii", (ret, args) -> GlProgram.uniform1ui(argI(args, 0), argI(args, 1)));
+        fn("glUniform2uiEXT", "V:iii", (ret, args) -> GlProgram.uniform2ui(argI(args, 0), argI(args, 1), argI(args, 2)));
+        fn("glUniform3uiEXT", "V:iiii", (ret, args) -> GlProgram.uniform3ui(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
+        fn("glUniform4uiEXT", "V:iiiii", (ret, args) -> GlProgram.uniform4ui(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argI(args, 4)));
+        fn("glUniform1uivEXT", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 1, argI(args, 1), argP(args, 2)));
+        fn("glUniform2uivEXT", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 2, argI(args, 1), argP(args, 2)));
+        fn("glUniform3uivEXT", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 3, argI(args, 1), argP(args, 2)));
+        fn("glUniform4uivEXT", "V:iip", (ret, args) -> GlProgram.uniformuiv(argI(args, 0), 4, argI(args, 1), argP(args, 2)));
         noop("glVertexAttribI1iEXT", "V:ii");
         noop("glVertexAttribI2iEXT", "V:iii");
         noop("glVertexAttribI3iEXT", "V:iiii");
@@ -4124,5 +4126,156 @@ public final class GlFunctionRegistry {
 
         stub("glVertexAttribP1ui", "glVertexAttribP2ui", "glVertexAttribP3ui", "glVertexAttribP4ui",
                 "glVertexAttribP1uiv", "glVertexAttribP2uiv", "glVertexAttribP3uiv", "glVertexAttribP4uiv");
+    }
+
+    private static Framebuffer resolveClearBufferTarget() {
+        Renderer renderer = Renderer.getInstance();
+        if (renderer == null || !Renderer.isRecording() || Renderer.skipRendering) {
+            return null;
+        }
+        if (GlFramebuffer.getBoundId() == 0 && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
+            return null;
+        }
+        GlFramebuffer.ensureDrawFramebufferRendering();
+        RenderPass boundPass = renderer.getBoundRenderPass();
+        return boundPass != null ? boundPass.getFramebuffer() : null;
+    }
+
+    private static void clearBufferColor(float r, float g, float b, float a) {
+        if (VRenderSystem.getColorMask() == 0) {
+            return;
+        }
+        Framebuffer target = resolveClearBufferTarget();
+        if (target == null || target.getColorAttachment() == null) {
+            return;
+        }
+        float prevR = VRenderSystem.clearColor.get(0);
+        float prevG = VRenderSystem.clearColor.get(1);
+        float prevB = VRenderSystem.clearColor.get(2);
+        float prevA = VRenderSystem.clearColor.get(3);
+        try {
+            VRenderSystem.setClearColor(r, g, b, a);
+            Renderer.clearAttachments(GL11.GL_COLOR_BUFFER_BIT);
+        } finally {
+            VRenderSystem.setClearColor(prevR, prevG, prevB, prevA);
+        }
+    }
+
+    private static void clearBufferDepth(float depth) {
+        if (!VRenderSystem.depthMask) {
+            return;
+        }
+        Framebuffer target = resolveClearBufferTarget();
+        if (target == null || target.getDepthAttachment() == null) {
+            return;
+        }
+        float prevDepth = VRenderSystem.clearDepthValue;
+        try {
+            VRenderSystem.clearDepth(depth);
+            Renderer.clearAttachments(GL11.GL_DEPTH_BUFFER_BIT);
+        } finally {
+            VRenderSystem.clearDepth(prevDepth);
+        }
+    }
+
+    private static void clearBufferStencil(int stencil) {
+        if (VRenderSystem.stencilWriteMask == 0) {
+            return;
+        }
+        Framebuffer target = resolveClearBufferTarget();
+        if (target == null || target.getDepthAttachment() == null
+                || !VulkanImage.hasStencilComponent(target.getDepthFormat())) {
+            return;
+        }
+        int prevStencil = VRenderSystem.clearStencilValue;
+        try {
+            VRenderSystem.clearStencil(stencil);
+            Renderer.clearAttachments(GL11.GL_STENCIL_BUFFER_BIT);
+        } finally {
+            VRenderSystem.clearStencil(prevStencil);
+        }
+    }
+
+    private static void clearBufferfv(int buffer, int drawbuffer, long value) {
+        if (drawbuffer != 0 || value == 0L) {
+            return;
+        }
+        if (buffer == GL11.GL_COLOR) {
+            clearBufferColor(
+                    MemoryUtil.memGetFloat(value),
+                    MemoryUtil.memGetFloat(value + 4L),
+                    MemoryUtil.memGetFloat(value + 8L),
+                    MemoryUtil.memGetFloat(value + 12L));
+        } else if (buffer == GL11.GL_DEPTH) {
+            clearBufferDepth(MemoryUtil.memGetFloat(value));
+        }
+    }
+
+    private static void clearBufferiv(int buffer, int drawbuffer, long value) {
+        if (drawbuffer != 0 || value == 0L) {
+            return;
+        }
+        if (buffer == GL11.GL_COLOR) {
+            clearBufferColor(
+                    MemoryUtil.memGetInt(value),
+                    MemoryUtil.memGetInt(value + 4L),
+                    MemoryUtil.memGetInt(value + 8L),
+                    MemoryUtil.memGetInt(value + 12L));
+        } else if (buffer == GL11.GL_STENCIL) {
+            clearBufferStencil(MemoryUtil.memGetInt(value));
+        } else if (buffer == GL11.GL_DEPTH) {
+            clearBufferDepth(MemoryUtil.memGetInt(value));
+        }
+    }
+
+    private static void clearBufferuiv(int buffer, int drawbuffer, long value) {
+        if (drawbuffer != 0 || value == 0L) {
+            return;
+        }
+        if (buffer == GL11.GL_COLOR) {
+            clearBufferColor(
+                    (float) Integer.toUnsignedLong(MemoryUtil.memGetInt(value)),
+                    (float) Integer.toUnsignedLong(MemoryUtil.memGetInt(value + 4L)),
+                    (float) Integer.toUnsignedLong(MemoryUtil.memGetInt(value + 8L)),
+                    (float) Integer.toUnsignedLong(MemoryUtil.memGetInt(value + 12L)));
+        } else if (buffer == GL11.GL_STENCIL) {
+            clearBufferStencil(MemoryUtil.memGetInt(value));
+        }
+    }
+
+    private static void clearBufferfi(int buffer, int drawbuffer, float depth, int stencil) {
+        if (drawbuffer != 0) {
+            return;
+        }
+        if (buffer == GL30.GL_DEPTH_STENCIL) {
+            Framebuffer target = resolveClearBufferTarget();
+            if (target == null || target.getDepthAttachment() == null) {
+                return;
+            }
+            int mask = 0;
+            if (VRenderSystem.depthMask) {
+                mask |= GL11.GL_DEPTH_BUFFER_BIT;
+            }
+            if (VRenderSystem.stencilWriteMask != 0 && VulkanImage.hasStencilComponent(target.getDepthFormat())) {
+                mask |= GL11.GL_STENCIL_BUFFER_BIT;
+            }
+            if (mask == 0) {
+                return;
+            }
+            float prevDepth = VRenderSystem.clearDepthValue;
+            int prevStencil = VRenderSystem.clearStencilValue;
+            try {
+                VRenderSystem.clearDepth(depth);
+                VRenderSystem.clearStencil(stencil);
+                Renderer.clearAttachments(mask);
+            } finally {
+                VRenderSystem.clearDepth(prevDepth);
+                VRenderSystem.clearStencil(prevStencil);
+            }
+        } else if (buffer == GL11.GL_DEPTH) {
+            clearBufferDepth(depth);
+        } else if (buffer == GL11.GL_STENCIL) {
+            clearBufferStencil(stencil);
+        }
     }
 }

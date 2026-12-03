@@ -5,6 +5,8 @@ import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.client.Minecraft;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.compat.observer.GuiRenderTrace;
+import net.vulkanmod.compat.path.RenderPath;
+import net.vulkanmod.compat.path.RenderPathOwnership;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.mixin.window.WindowAccessor;
 import net.vulkanmod.render.PipelineManager;
@@ -112,6 +114,8 @@ public class Renderer {
     private static int imageIndex;
     private final FramePreparationState framePreparation = new FramePreparationState();
     private VkCommandBuffer currentCmdBuffer;
+    private long commandBufferEpoch;
+    private Pipeline boundDescriptorPipeline;
     private boolean recordingCmds = false;
     private boolean acquiredImageWaitPending;
     private boolean recreatingSwapChain;
@@ -333,6 +337,7 @@ public class Renderer {
                     continue;
                 }
                 GlFramebuffer.bindFramebuffer(org.lwjgl.opengl.GL30.GL_DRAW_FRAMEBUFFER, clear.framebuffer);
+                GlFramebuffer.ensureDrawFramebufferRendering();
                 VRenderSystem.setClearColor(clear.red, clear.green, clear.blue, clear.alpha);
                 VRenderSystem.clearDepthValue = clear.depth;
                 VRenderSystem.clearStencilValue = clear.stencil;
@@ -372,7 +377,9 @@ public class Renderer {
         }
 
         recordingCmds = true;
+        commandBufferEpoch++;
         boundPipelineHandle = 0;
+        boundDescriptorPipeline = null;
         blendConstantsApplied = false;
         stencilStateApplied = false;
     }
@@ -423,6 +430,10 @@ public class Renderer {
             net.vulkanmod.render.optimization.ChunkFrameDiagnostics.recordFenceWait(transferWaitNanos);
             if (Initializer.CONFIG.adaptiveChunkUploads) {
                 AdaptiveChunkUploadBudget.recordGpuBackpressure(transferWaitNanos);
+            }
+
+            if (UploadManager.INSTANCE != null) {
+                UploadManager.INSTANCE.submitUploads();
             }
 
             if ((vkResult = vkQueueSubmit(DeviceManager.getGraphicsQueue().queue(), submitInfo, inFlightFences.get(currentFrame))) != VK_SUCCESS) {
@@ -488,6 +499,10 @@ public class Renderer {
             vkResetFences(device, inFlightFences.get(currentFrame));
 
             Synchronization.INSTANCE.waitFences();
+
+            if (UploadManager.INSTANCE != null) {
+                UploadManager.INSTANCE.submitUploads();
+            }
 
             if ((vkResult = vkQueueSubmit(DeviceManager.getGraphicsQueue().queue(), submitInfo, inFlightFences.get(currentFrame))) != VK_SUCCESS) {
                 vkResetFences(device, inFlightFences.get(currentFrame));
@@ -607,6 +622,7 @@ public class Renderer {
                 renderer.appliedDepthBiasUnits = depthBiasUnits;
                 renderer.appliedDepthBiasFactor = depthBiasFactor;
                 renderer.boundPipeline = pipeline;
+                renderer.boundDescriptorPipeline = null;
                 if (renderPass != null) renderer.restoreGraphicsPipeline(pipeline);
             } finally {
                 bindings.restore();
@@ -785,6 +801,7 @@ public class Renderer {
         usedPipelines.clear();
         boundPipeline = null;
         boundPipelineHandle = 0;
+        boundDescriptorPipeline = null;
 
 
 
@@ -918,6 +935,10 @@ public class Renderer {
         VkCommandBuffer commandBuffer = currentCmdBuffer;
         final long handle = pipeline.getHandle(currentState);
 
+        if (boundPipeline != pipeline) {
+            boundDescriptorPipeline = null;
+        }
+
         if (boundPipelineHandle != handle) {
             vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, handle);
             boundPipelineHandle = handle;
@@ -974,6 +995,7 @@ public class Renderer {
                     + " alpha=" + VRenderSystem.getShaderColor().getFloat(12));
         }
         pipeline.bindDescriptorSets(commandBuffer, currentFrame);
+        boundDescriptorPipeline = pipeline;
     }
 
     public void pushConstants(Pipeline pipeline) {
@@ -995,7 +1017,16 @@ public class Renderer {
         return boundPipeline;
     }
 
+    public long getCommandBufferEpoch() {
+        return commandBufferEpoch;
+    }
+
+    public Pipeline getBoundDescriptorPipeline() {
+        return boundDescriptorPipeline;
+    }
+
     public void restoreGraphicsPipeline(Pipeline previousPipeline) {
+        boundDescriptorPipeline = null;
         if (previousPipeline instanceof GraphicsPipeline graphicsPipeline) {
             bindGraphicsPipeline(graphicsPipeline);
             return;
@@ -1051,12 +1082,6 @@ public class Renderer {
             if (framebuffer == null)
                 return;
 
-            VkClearValue colorValue = VkClearValue.calloc(stack);
-            colorValue.color().float32(VRenderSystem.clearColor);
-
-            VkClearValue depthValue = VkClearValue.calloc(stack);
-            depthValue.depthStencil().set(VRenderSystem.clearDepthValue, VRenderSystem.clearStencilValue);
-
             boolean clearColor = (v & GL_COLOR_BUFFER_BIT) != 0;
             boolean clearDepth = (v & GL_DEPTH_BUFFER_BIT) != 0;
             boolean clearStencil = (v & GL_STENCIL_BUFFER_BIT) != 0
@@ -1066,6 +1091,23 @@ public class Renderer {
             int attachmentsCount = (clearColor ? 1 : 0) + (clearDepthStencil ? 1 : 0);
             if (attachmentsCount == 0)
                 return;
+
+            VkClearValue colorValue = VkClearValue.calloc(stack);
+            GlFramebuffer boundOffscreen = GlFramebuffer.getBoundFramebuffer();
+            MainPass activeMainPass = INSTANCE.mainPass;
+            boolean offscreenTarget = boundOffscreen != null
+                    && !boundOffscreen.usesMainTargetOrientation()
+                    && (activeMainPass == null || framebuffer.getColorAttachment() != activeMainPass.getColorAttachment());
+            boolean premultipliedTransparentClear = clearColor
+                    && offscreenTarget
+                    && RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)
+                    && VRenderSystem.clearColor.get(3) <= 0.0001f;
+            if (!premultipliedTransparentClear) {
+                colorValue.color().float32(VRenderSystem.clearColor);
+            }
+
+            VkClearValue depthValue = VkClearValue.calloc(stack);
+            depthValue.depthStencil().set(VRenderSystem.clearDepthValue, VRenderSystem.clearStencilValue);
 
             final VkClearAttachment.Buffer pAttachments = VkClearAttachment.malloc(attachmentsCount, stack);
             int attachmentIndex = 0;

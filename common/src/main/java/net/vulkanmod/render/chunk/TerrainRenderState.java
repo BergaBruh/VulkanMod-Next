@@ -17,8 +17,13 @@ public final class TerrainRenderState {
         RenderSystem.enableCull();
         RenderSystem.disableBlend();
         VRenderSystem.depthFunc(GL11.GL_LEQUAL);
+        VRenderSystem.cullFace(GL11.GL_BACK);
+        VRenderSystem.setPrimitiveTopologyGL(GL11.GL_TRIANGLES);
         VRenderSystem.setPolygonModeGL(GL11.GL_FILL);
         VRenderSystem.frontFace(GL11.GL_CCW);
+        VRenderSystem.disableStencilTest();
+        VRenderSystem.clearDepth(1.0);
+        VRenderSystem.setClipDepthZeroToOne(false);
         Renderer.resetScissor();
     }
 }

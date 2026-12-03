@@ -1,6 +1,7 @@
 package net.vulkanmod.gl;
 
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.vulkan.texture.ImageUtil;
 import net.vulkanmod.vulkan.texture.SamplerManager;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
@@ -48,7 +49,20 @@ public class GlRenderbuffer {
     }
 
     public static void deleteRenderbuffer(int i) {
-        map.remove(i);
+        GlRenderbuffer removed = map.remove(i);
+        if (removed == null) {
+            return;
+        }
+        if (bound == removed) {
+            bound = null;
+            boundId = 0;
+        }
+        VulkanImage image = removed.vulkanImage;
+        removed.vulkanImage = null;
+        if (image != null) {
+            ExternalTerrainRenderBridge.onTextureImageInvalidated(image);
+            image.free();
+        }
     }
 
     public static GlRenderbuffer getRenderbuffer(int id) {
@@ -274,8 +288,10 @@ public class GlRenderbuffer {
     }
 
     void allocateImage(int width, int height, int vkFormat) {
-        if (this.vulkanImage != null)
+        if (this.vulkanImage != null) {
+            ExternalTerrainRenderBridge.onTextureImageInvalidated(this.vulkanImage);
             this.vulkanImage.free();
+        }
 
         if (VulkanImage.isDepthFormat(vkFormat))
             this.vulkanImage = VulkanImage.createDepthImage(vkFormat,

@@ -2,6 +2,7 @@ package net.vulkanmod.gl;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
+import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.Vulkan;
@@ -14,6 +15,10 @@ import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
 import static org.lwjgl.vulkan.VK11.VK_ATTACHMENT_LOAD_OP_LOAD;
 import static org.lwjgl.vulkan.VK11.VK_ATTACHMENT_STORE_OP_STORE;
 import static org.lwjgl.vulkan.VK11.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -24,10 +29,12 @@ import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT;
 public class GlFramebuffer {
     private static int ID_COUNTER = 1;
     private static final Int2ReferenceOpenHashMap<GlFramebuffer> map = new Int2ReferenceOpenHashMap<>();
+    private static final Set<RenderPass> ownedRenderPasses = Collections.newSetFromMap(new IdentityHashMap<>());
     private static int boundDrawId = 0;
     private static int boundReadId = 0;
     private static GlFramebuffer boundDrawFramebuffer;
     private static GlFramebuffer boundReadFramebuffer;
+    private static boolean drawTargetDirty;
     private static boolean drawViewportPending;
     private static long drawViewportRevision;
     private static long borrowedAttachmentGeneration;
@@ -37,6 +44,7 @@ public class GlFramebuffer {
         boundReadFramebuffer = null;
         boundDrawId = 0;
         boundReadId = 0;
+        drawTargetDirty = false;
         drawViewportPending = false;
         drawViewportRevision = 0;
     }
@@ -44,21 +52,23 @@ public class GlFramebuffer {
 
     public static BindingSnapshot captureBindings() {
         return new BindingSnapshot(boundDrawFramebuffer, boundReadFramebuffer, boundDrawId, boundReadId,
-                drawViewportPending, drawViewportRevision);
+                drawTargetDirty, drawViewportPending, drawViewportRevision);
     }
 
     public static final class BindingSnapshot {
         private final GlFramebuffer draw, read;
         private final int drawId, readId;
+        private final boolean targetDirty;
         private final boolean viewportPending;
         private final long viewportRevision;
 
         private BindingSnapshot(GlFramebuffer draw, GlFramebuffer read, int drawId, int readId,
-                                boolean viewportPending, long viewportRevision) {
+                                boolean targetDirty, boolean viewportPending, long viewportRevision) {
             this.draw = draw;
             this.read = read;
             this.drawId = drawId;
             this.readId = readId;
+            this.targetDirty = targetDirty;
             this.viewportPending = viewportPending;
             this.viewportRevision = viewportRevision;
         }
@@ -68,6 +78,7 @@ public class GlFramebuffer {
             boundReadFramebuffer = read;
             boundDrawId = drawId;
             boundReadId = readId;
+            drawTargetDirty = targetDirty;
             drawViewportPending = viewportPending;
             drawViewportRevision = viewportRevision;
         }
@@ -79,6 +90,7 @@ public class GlFramebuffer {
             if (readId == 0 || read != null && map.get(readId) == read)
                 bindFramebuffer(GL30.GL_READ_FRAMEBUFFER, readId);
             if (liveDraw) {
+                drawTargetDirty = targetDirty;
                 drawViewportPending = viewportPending;
                 drawViewportRevision = viewportRevision;
             }
@@ -90,21 +102,145 @@ public class GlFramebuffer {
     public static void ensureDrawFramebufferRendering() {
         GlFramebuffer draw = boundDrawFramebuffer;
         Renderer renderer = Renderer.getInstance();
-        if (renderer == null || Renderer.skipRendering || !Renderer.isRecording()) return;
-        if (renderer.getBoundRenderPass() != null) {
-            if (draw != null && renderer.getBoundRenderPass() == draw.renderPass) applyPendingViewport();
+        if (renderer == null || Renderer.skipRendering) return;
+
+        if (!Renderer.isRecording()) {
+            if (draw == null || renderer.isRecreatingSwapChain() || renderer.isResizeFrameDeferred()) {
+                return;
+            }
+            draw.ensureNativePair();
+            if (draw.framebuffer == null || draw.renderPass == null) {
+                return;
+            }
+            boolean explicitViewport = drawTargetDirty && Renderer.getViewportRevision() != drawViewportRevision;
+            beginRendering(draw);
+            if (explicitViewport && Renderer.isRecording() && Renderer.isViewportInitialized()) {
+                Renderer.setGlViewport(Renderer.getGlViewport(0), Renderer.getGlViewport(1),
+                        Renderer.getGlViewport(2), Renderer.getGlViewport(3));
+                Renderer.applyScissor();
+            }
+            drawTargetDirty = false;
+            drawViewportPending = false;
             return;
         }
 
+        RenderPass boundPass = renderer.getBoundRenderPass();
+
         if (draw == null) {
-            renderer.beginMainRenderingPreservingRasterState();
+            if (boundPass != null) {
+                if (!ownsRenderPass(boundPass)) {
+                    if (drawTargetDirty) {
+                        if (drawViewportRevision != Renderer.getViewportRevision()) {
+                            if (Renderer.isViewportInitialized() && Renderer.isRasterRowsBottomUp()) {
+                                Renderer.setGlViewport(Renderer.getGlViewport(0), Renderer.getGlViewport(1),
+                                        Renderer.getGlViewport(2), Renderer.getGlViewport(3));
+                                Renderer.applyScissor();
+                            }
+                        } else if (Vulkan.getSwapChain() != null) {
+                            Renderer.setViewport(0, 0, Vulkan.getSwapChain().getWidth(), Vulkan.getSwapChain().getHeight());
+                            Renderer.applyScissor();
+                        }
+                        drawTargetDirty = false;
+                        drawViewportPending = false;
+                    }
+                    return;
+                }
+                endRenderPassPreservingBindings(renderer);
+            }
+
+            if (drawTargetDirty && drawViewportRevision == Renderer.getViewportRevision()) {
+                GlFramebuffer savedRead = boundReadFramebuffer;
+                int savedReadId = boundReadId;
+                try {
+                    renderer.getMainPass().rebindMainTarget();
+                } finally {
+                    boundReadFramebuffer = savedRead;
+                    boundReadId = savedReadId;
+                    boundDrawFramebuffer = null;
+                    boundDrawId = 0;
+                }
+                Renderer.applyScissor();
+            } else if (renderer.beginMainRenderingPreservingRasterState()
+                    && Renderer.isViewportInitialized()
+                    && (Renderer.isRasterRowsBottomUp() || drawTargetDirty)) {
+                Renderer.setGlViewport(Renderer.getGlViewport(0), Renderer.getGlViewport(1),
+                        Renderer.getGlViewport(2), Renderer.getGlViewport(3));
+                Renderer.applyScissor();
+            }
+            drawTargetDirty = false;
+            drawViewportPending = false;
             return;
         }
 
         draw.ensureNativePair();
         if (draw.framebuffer == null || draw.renderPass == null) return;
 
-        if (renderer.beginRenderingPreservingRasterState(draw.renderPass, draw.framebuffer)) applyPendingViewport();
+        if (boundPass == draw.renderPass) {
+            if (drawTargetDirty) {
+                if (drawViewportRevision == Renderer.getViewportRevision()) {
+                    int viewWidth = draw.framebuffer.getWidth();
+                    int viewHeight = draw.framebuffer.getHeight();
+                    if (!draw.usesMainTargetOrientation()) {
+                        Renderer.clearViewportScale();
+                        Renderer.setInvertedViewport(0, 0, viewWidth, viewHeight);
+                    } else {
+                        Renderer.setViewport(0, 0, viewWidth, viewHeight);
+                    }
+                    Renderer.applyScissor();
+                } else if (Renderer.isViewportInitialized()) {
+                    if (!draw.usesMainTargetOrientation()) {
+                        Renderer.clearViewportScale();
+                    }
+                    Renderer.setGlViewport(Renderer.getGlViewport(0), Renderer.getGlViewport(1),
+                            Renderer.getGlViewport(2), Renderer.getGlViewport(3));
+                    Renderer.applyScissor();
+                }
+            } else {
+                applyPendingViewport();
+            }
+            drawTargetDirty = false;
+            drawViewportPending = false;
+            return;
+        }
+        if (boundPass != null) {
+            endRenderPassPreservingBindings(renderer);
+        }
+
+        boolean useDefaultViewport = drawTargetDirty && drawViewportRevision == Renderer.getViewportRevision();
+        boolean reapplyGlViewport = drawTargetDirty && drawViewportRevision != Renderer.getViewportRevision();
+        if (renderer.beginRenderingPreservingRasterState(draw.renderPass, draw.framebuffer)) {
+            if (useDefaultViewport) {
+                int viewWidth = draw.framebuffer.getWidth();
+                int viewHeight = draw.framebuffer.getHeight();
+                if (!draw.usesMainTargetOrientation()) {
+                    Renderer.clearViewportScale();
+                    Renderer.setInvertedViewport(0, 0, viewWidth, viewHeight);
+                } else {
+                    Renderer.setViewport(0, 0, viewWidth, viewHeight);
+                }
+                Renderer.applyScissor();
+            } else if (reapplyGlViewport && Renderer.isViewportInitialized()) {
+                if (!draw.usesMainTargetOrientation()) {
+                    Renderer.clearViewportScale();
+                }
+                Renderer.setGlViewport(Renderer.getGlViewport(0), Renderer.getGlViewport(1),
+                        Renderer.getGlViewport(2), Renderer.getGlViewport(3));
+                Renderer.applyScissor();
+            } else {
+                applyPendingViewport();
+                if (Renderer.isViewportInitialized()
+                        && Renderer.isRasterRowsBottomUp() == draw.usesMainTargetOrientation()) {
+                    Renderer.setGlViewport(Renderer.getGlViewport(0), Renderer.getGlViewport(1),
+                            Renderer.getGlViewport(2), Renderer.getGlViewport(3));
+                }
+            }
+            drawTargetDirty = false;
+            drawViewportPending = false;
+        }
+    }
+
+    private static boolean ownsRenderPass(RenderPass pass) {
+        return pass != null && ownedRenderPasses.contains(pass);
     }
 
     private static void applyPendingViewport() {
@@ -166,6 +302,7 @@ public class GlFramebuffer {
 
         boundDrawFramebuffer = glFramebuffer;
         boundDrawId = glFramebuffer.id;
+        drawTargetDirty = false;
         drawViewportPending = false;
     }
 
@@ -186,20 +323,44 @@ public class GlFramebuffer {
         if (id == 0) {
             if (target == GL30.GL_DRAW_FRAMEBUFFER) {
                 Renderer renderer = Renderer.getInstance();
-                GlFramebuffer savedRead = boundReadFramebuffer;
-                int savedReadId = boundReadId;
-                try {
-                    if (renderer != null) {
-                        if (Renderer.isRecording() && !Renderer.skipRendering)
-                            renderer.getMainPass().rebindMainTarget();
-                        else renderer.endRenderPass();
+                GlFramebuffer previousDraw = boundDrawFramebuffer;
+                boolean targetChanged = boundDrawId != 0 || boundDrawFramebuffer != null;
+                RenderPass activePass = renderer != null ? renderer.getBoundRenderPass() : null;
+                if (renderer != null && (!Renderer.isRecording() || Renderer.skipRendering)) {
+                    if (activePass != null) {
+                        endRenderPassPreservingBindings(renderer);
                     }
-                } finally {
-                    boundReadFramebuffer = savedRead;
-                    boundReadId = savedReadId;
                     boundDrawFramebuffer = null;
                     boundDrawId = 0;
-                    drawViewportPending = false;
+                    if (targetChanged) {
+                        drawTargetDirty = true;
+                        drawViewportPending = true;
+                        drawViewportRevision = Renderer.getViewportRevision();
+                    }
+                    ExternalTerrainRenderBridge.onDrawFramebufferUnbound(previousDraw);
+                } else if (renderer != null && (activePass == null || ownsRenderPass(activePass))) {
+                    GlFramebuffer savedRead = boundReadFramebuffer;
+                    int savedReadId = boundReadId;
+                    try {
+                        renderer.getMainPass().rebindMainTarget();
+                    } finally {
+                        boundReadFramebuffer = savedRead;
+                        boundReadId = savedReadId;
+                        boundDrawFramebuffer = null;
+                        boundDrawId = 0;
+                        drawTargetDirty = false;
+                        drawViewportPending = false;
+                        ExternalTerrainRenderBridge.onDrawFramebufferUnbound(previousDraw);
+                    }
+                } else {
+                    boundDrawFramebuffer = null;
+                    boundDrawId = 0;
+                    if (targetChanged) {
+                        drawTargetDirty = true;
+                        drawViewportPending = true;
+                        drawViewportRevision = Renderer.getViewportRevision();
+                    }
+                    ExternalTerrainRenderBridge.onDrawFramebufferUnbound(previousDraw);
                 }
             } else if (target == GL30.GL_READ_FRAMEBUFFER) {
                 boundReadFramebuffer = null;
@@ -226,28 +387,21 @@ public class GlFramebuffer {
             return;
         }
 
-        glFramebuffer.ensureNativePair();
-        if (glFramebuffer.framebuffer == null) {
-            Renderer renderer = Renderer.getInstance();
-            if (renderer != null && renderer.getBoundRenderPass() != null) endRenderPassPreservingBindings(renderer);
-        }
-
-        if (boundDrawId == id && boundDrawFramebuffer == glFramebuffer) {
-            if (glFramebuffer.framebuffer != null
-                    && Renderer.getInstance().getBoundRenderPass() != glFramebuffer.renderPass) {
-                beginRendering(glFramebuffer);
+        Renderer renderer = Renderer.getInstance();
+        if (renderer != null && Renderer.isRecording() && !Renderer.skipRendering) {
+            RenderPass activePass = renderer.getBoundRenderPass();
+            if (activePass != null && ownsRenderPass(activePass) && activePass != glFramebuffer.renderPass) {
+                endRenderPassPreservingBindings(renderer);
             }
-
-            return;
         }
 
+        boolean targetChanged = boundDrawId != id || boundDrawFramebuffer != glFramebuffer;
         boundDrawFramebuffer = glFramebuffer;
         boundDrawId = id;
-        drawViewportPending = true;
-        drawViewportRevision = Renderer.getViewportRevision();
-
-        if (glFramebuffer.framebuffer != null) {
-            beginRendering(glFramebuffer);
+        if (targetChanged) {
+            drawTargetDirty = true;
+            drawViewportPending = true;
+            drawViewportRevision = Renderer.getViewportRevision();
         }
     }
 
@@ -269,7 +423,9 @@ public class GlFramebuffer {
             if (boundDrawFramebuffer == framebuffer) {
                 boundDrawFramebuffer = null;
                 boundDrawId = 0;
-                drawViewportPending = false;
+                drawTargetDirty = true;
+                drawViewportPending = true;
+                drawViewportRevision = Renderer.getViewportRevision();
             }
             if (boundReadFramebuffer == framebuffer) {
                 boundReadFramebuffer = null;
@@ -292,6 +448,10 @@ public class GlFramebuffer {
 
         if (texture == 0) {
             framebuffer.clearAttachment(attachment);
+            return;
+        }
+
+        if (framebuffer.isIdenticalTextureAttachment(attachment, texture, level)) {
             return;
         }
 
@@ -327,6 +487,10 @@ public class GlFramebuffer {
 
         if (renderbuffer == 0) {
             framebuffer.clearAttachment(attachment);
+            return;
+        }
+
+        if (framebuffer.isIdenticalRenderbufferAttachment(attachment, renderbuffer)) {
             return;
         }
 
@@ -620,6 +784,10 @@ public class GlFramebuffer {
             return;
         }
 
+        if (glFramebuffer.isIdenticalTextureAttachment(attachment, texture, level)) {
+            return;
+        }
+
         glFramebuffer.prepareAttachmentMutation(attachment);
         glFramebuffer.trackAttachmentTexture(attachment, texture, level);
 
@@ -636,6 +804,10 @@ public class GlFramebuffer {
 
         if (renderbuffer == 0) {
             glFramebuffer.clearAttachment(attachment);
+            return;
+        }
+
+        if (glFramebuffer.isIdenticalRenderbufferAttachment(attachment, renderbuffer)) {
             return;
         }
 
@@ -666,7 +838,9 @@ public class GlFramebuffer {
 
     public static boolean refreshBorrowedAttachments(int framebufferId, int colorTextureId, int depthTextureId, int capacity) {
         GlFramebuffer target = map.get(framebufferId);
-        if (target == null || capacity < 1 || boundDrawFramebuffer == target || boundDrawId == framebufferId) {
+        Renderer renderer = Renderer.getInstance();
+        if (target == null || capacity < 1 || boundDrawFramebuffer == target || boundDrawId == framebufferId
+                || (renderer != null && target.renderPass != null && renderer.getBoundRenderPass() == target.renderPass)) {
             return false;
         }
 
@@ -700,7 +874,7 @@ public class GlFramebuffer {
             if (previousCache != null && target.borrowedCurrentPair != null
                     && !previousCache.retains(target.borrowedCurrentPair)) {
                 target.framebuffer = null;
-                target.renderPass = null;
+                target.setRenderPass(null);
                 target.colorAttachment = null;
                 target.depthAttachment = null;
                 target.borrowedCurrentPair = null;
@@ -717,7 +891,7 @@ public class GlFramebuffer {
         target.colorAttachment = color;
         target.depthAttachment = depth;
         target.framebuffer = pair.framebuffer;
-        target.renderPass = pair.renderPass;
+        target.setRenderPass(pair.renderPass);
         target.trackBorrowedTexture(GL30.GL_COLOR_ATTACHMENT0, colorTextureId);
         target.trackBorrowedTexture(GL30.GL_DEPTH_ATTACHMENT, depthTextureId);
         if (target.attachments.containsKey(GL30.GL_DEPTH_STENCIL_ATTACHMENT)) {
@@ -799,6 +973,14 @@ public class GlFramebuffer {
 
     public boolean isColorAttachmentBottomUp() {
         return this.colorAttachment != null && this.colorAttachment.isRowsBottomUp();
+    }
+
+    public VulkanImage getColorAttachment() {
+        return this.colorAttachment;
+    }
+
+    public VulkanImage getDepthAttachment() {
+        return this.depthAttachment;
     }
 
 
@@ -1005,7 +1187,7 @@ public class GlFramebuffer {
         if (this.ordinaryPairFactory != null) {
             NativePair pair = this.ordinaryPairFactory.apply(this.colorAttachment, this.depthAttachment);
             this.framebuffer = pair.framebuffer();
-            this.renderPass = pair.renderPass();
+            this.setRenderPass(pair.renderPass());
             return;
         }
 
@@ -1027,7 +1209,21 @@ public class GlFramebuffer {
                     .setOps(VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE)
                     .setFinalLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-        this.renderPass = builder.build();
+        this.setRenderPass(builder.build());
+    }
+
+    private void setRenderPass(RenderPass next) {
+        RenderPass previous = this.renderPass;
+        if (previous == next) {
+            return;
+        }
+        if (previous != null) {
+            ownedRenderPasses.remove(previous);
+        }
+        this.renderPass = next;
+        if (next != null) {
+            ownedRenderPasses.add(next);
+        }
     }
 
     public Framebuffer getFramebuffer() {
@@ -1038,6 +1234,64 @@ public class GlFramebuffer {
     public RenderPass getRenderPass() {
         ensureNativePair();
         return renderPass;
+    }
+
+    private boolean isIdenticalTextureAttachment(int attachment, int texture, int level) {
+        if (this.borrowedPairs != null) {
+            return false;
+        }
+        AttachmentInfo existing = this.attachments.get(attachment);
+        if (existing == null
+                || existing.objectType != GL11.GL_TEXTURE
+                || existing.objectName != texture
+                || existing.textureLevel != level) {
+            return false;
+        }
+        GlTexture glTexture = GlTexture.getTexture(texture);
+        if (glTexture == null || this.textureAttachments.get(attachment) != glTexture) {
+            return false;
+        }
+        if (!isRenderableAttachment(attachment)) {
+            return true;
+        }
+        VulkanImage expected = glTexture.vulkanImage;
+        VulkanImage current = attachment == GL30.GL_COLOR_ATTACHMENT0
+                ? this.colorAttachment
+                : this.depthAttachment;
+        if (current != expected) {
+            return false;
+        }
+        return expected == null || (this.framebuffer != null && this.renderPass != null);
+    }
+
+    private boolean isIdenticalRenderbufferAttachment(int attachment, int renderbuffer) {
+        if (this.borrowedPairs != null) {
+            return false;
+        }
+        AttachmentInfo existing = this.attachments.get(attachment);
+        if (existing == null
+                || existing.objectType != GL30.GL_RENDERBUFFER
+                || existing.objectName != renderbuffer) {
+            return false;
+        }
+        GlRenderbuffer rb = GlRenderbuffer.getRenderbuffer(renderbuffer);
+        if (rb == null) {
+            return false;
+        }
+        VulkanImage expected = rb.vulkanImage;
+        if (existing.renderbufferImage != expected) {
+            return false;
+        }
+        if (!isRenderableAttachment(attachment)) {
+            return true;
+        }
+        VulkanImage current = attachment == GL30.GL_COLOR_ATTACHMENT0
+                ? this.colorAttachment
+                : this.depthAttachment;
+        if (current != expected) {
+            return false;
+        }
+        return expected == null || (this.framebuffer != null && this.renderPass != null);
     }
 
     void cleanUp() {
@@ -1052,7 +1306,8 @@ public class GlFramebuffer {
         this.borrowedCapacity = 0;
         this.borrowedCurrentPair = null;
         this.framebuffer = null;
-        this.renderPass = null;
+        this.setRenderPass(null);
+        ExternalTerrainRenderBridge.onFramebufferRenderPassRetired(this, oldRenderPass);
         if (cache != null) {
             cache.invalidate();
         } else if (oldFramebuffer != null || oldRenderPass != null) {
@@ -1126,7 +1381,10 @@ public class GlFramebuffer {
                 firstFailure = failure;
             }
             try {
-                if (renderPass != null) renderPass.cleanUp();
+                if (renderPass != null) {
+                    ownedRenderPasses.remove(renderPass);
+                    renderPass.cleanUp();
+                }
             } catch (RuntimeException | Error failure) {
                 firstFailure = appendFailure(firstFailure, failure);
             }

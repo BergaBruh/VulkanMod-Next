@@ -336,7 +336,7 @@ public class PipelineState {
 
         public static final int TOPOLOGY_OFFSET = 3;
         public static final int TOPOLOGY_BITS = 4;
-        public static final int TOPOLOGY_MASK = 0b11111;
+        public static final int TOPOLOGY_MASK = 0b1111;
 
         public static final int CULL_MODE_OFFSET = TOPOLOGY_OFFSET + TOPOLOGY_BITS;
         public static final int CULL_MODE_BITS = 2;
@@ -354,7 +354,7 @@ public class PipelineState {
         }
 
         public static int encode(int cullMode, int topology, int polygonMode, int frontFace) {
-            int state = (polygonMode | (topology << TOPOLOGY_OFFSET));
+            int state = ((polygonMode & POLYGON_MODE_MASK) | ((topology & TOPOLOGY_MASK) << TOPOLOGY_OFFSET));
             state |= ((cullMode & CULL_MODE_MASK) << CULL_MODE_OFFSET);
             state |= ((frontFace & FRONT_FACE_MASK) << FRONT_FACE_OFFSET);
 

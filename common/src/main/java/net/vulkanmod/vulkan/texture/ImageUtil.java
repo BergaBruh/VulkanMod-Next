@@ -1,6 +1,7 @@
 package net.vulkanmod.vulkan.texture;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.vulkanmod.gl.GlFramebuffer;
 import net.vulkanmod.vulkan.Renderer;
@@ -24,6 +25,15 @@ import static org.lwjgl.vulkan.VK10.*;
 
 public abstract class ImageUtil {
     private static volatile ReadbackLease terminalReadback;
+    private static VkPhysicalDevice cachedFeatureDevice;
+    private static final Int2IntOpenHashMap OPTIMAL_TILING_FEATURES = new Int2IntOpenHashMap();
+
+    public static void copyBufferToImageCmd(VkCommandBuffer commandBuffer, long bufferId, VulkanImage image, VkBufferImageCopy.Buffer regions) {
+        if (image == null || regions == null || regions.remaining() == 0) {
+            return;
+        }
+        vkCmdCopyBufferToImage(commandBuffer, bufferId, image.getId(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+    }
 
     public static void copyBufferToImageCmd(VkCommandBuffer commandBuffer, long buffer, long image, int mipLevel, int width, int height, int xOffset, int yOffset, long bufferOffset, int bufferRowLenght, int bufferImageHeight) {
 
@@ -347,6 +357,8 @@ public abstract class ImageUtil {
                             Math.abs(srcX1 - srcX0), Math.abs(srcY1 - srcY0), aspectMask);
                     case ROW_COPY -> copyImageRows(commandBuffer, source, destination,
                             srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, aspectMask);
+                    case BLIT_NEAREST -> blitImage(commandBuffer, source, destination, srcX0, srcY0, srcX1, srcY1,
+                            dstX0, dstY0, dstX1, dstY1, aspectMask, VK_FILTER_NEAREST);
                     case BLIT -> blitImage(commandBuffer, source, destination, srcX0, srcY0, srcX1, srcY1,
                             dstX0, dstY0, dstX1, dstY1, aspectMask, vulkanBlitFilter(filter, aspectMask));
                     default -> throw new IllegalStateException("Unexpected empty image transfer");
@@ -368,7 +380,7 @@ public abstract class ImageUtil {
         }
     }
 
-    private enum TransferKind { NO_OP, COPY, ROW_COPY, BLIT }
+    private enum TransferKind { NO_OP, COPY, ROW_COPY, BLIT_NEAREST, BLIT }
 
 
     private static TransferKind preflightTransfer(VulkanImage source, VulkanImage destination,
@@ -405,8 +417,16 @@ public abstract class ImageUtil {
         boolean equalExtent = sourceWidth == destinationWidth && sourceHeight == destinationHeight;
         boolean sameXDirection = (srcX1 > srcX0) == (dstX1 > dstX0);
         boolean sameYDirection = (srcY1 > srcY0) == (dstY1 > dstY0);
-        if (source.format == destination.format && equalExtent && sameXDirection)
-            return sameYDirection ? TransferKind.COPY : TransferKind.ROW_COPY;
+        if (source.format == destination.format && equalExtent && sameXDirection) {
+            if (sameYDirection) {
+                return TransferKind.COPY;
+            }
+            if ((aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) == 0
+                    && supportsBlitFeatures(source.format, destination.format, VK_FILTER_NEAREST)) {
+                return TransferKind.BLIT_NEAREST;
+            }
+            return TransferKind.ROW_COPY;
+        }
 
         int filter = vulkanBlitFilter(glFilter, aspectMask);
         if (aliased && filter == VK_FILTER_LINEAR && transferRegionsOverlap(
@@ -430,19 +450,45 @@ public abstract class ImageUtil {
                 && Math.min(srcY0, srcY1) < Math.max(dstY0, dstY1) && Math.min(dstY0, dstY1) < Math.max(srcY0, srcY1);
     }
 
-    private static void requireBlitFeatures(int sourceFormat, int destinationFormat, int filter) {
-        try (MemoryStack stack = stackPush()) {
-            VkFormatProperties properties = VkFormatProperties.calloc(stack);
-            vkGetPhysicalDeviceFormatProperties(DeviceManager.physicalDevice, sourceFormat, properties);
-            int sourceFeatures = properties.optimalTilingFeatures();
-            if (sourceFormat != destinationFormat)
-                vkGetPhysicalDeviceFormatProperties(DeviceManager.physicalDevice, destinationFormat, properties);
-            int destinationFeatures = properties.optimalTilingFeatures();
-            if ((sourceFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0 || (destinationFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) == 0)
-                throw new IllegalArgumentException("Native formats do not support this image blit: " + sourceFormat + " -> " + destinationFormat);
-            if (filter == VK_FILTER_LINEAR && (sourceFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0)
-                throw new IllegalArgumentException("Native source format does not support linear image blits: " + sourceFormat);
+    private static int optimalTilingFeatures(int format) {
+        VkPhysicalDevice device = DeviceManager.physicalDevice;
+        if (device == null) {
+            return 0;
         }
+        synchronized (OPTIMAL_TILING_FEATURES) {
+            if (cachedFeatureDevice != device) {
+                OPTIMAL_TILING_FEATURES.clear();
+                cachedFeatureDevice = device;
+            } else if (OPTIMAL_TILING_FEATURES.containsKey(format)) {
+                return OPTIMAL_TILING_FEATURES.get(format);
+            }
+            int features;
+            try (MemoryStack stack = stackPush()) {
+                VkFormatProperties properties = VkFormatProperties.calloc(stack);
+                vkGetPhysicalDeviceFormatProperties(device, format, properties);
+                features = properties.optimalTilingFeatures();
+            }
+            OPTIMAL_TILING_FEATURES.put(format, features);
+            return features;
+        }
+    }
+
+    private static boolean supportsBlitFeatures(int sourceFormat, int destinationFormat, int filter) {
+        int sourceFeatures = optimalTilingFeatures(sourceFormat);
+        int destinationFeatures = sourceFormat == destinationFormat ? sourceFeatures : optimalTilingFeatures(destinationFormat);
+        if ((sourceFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0 || (destinationFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) == 0) {
+            return false;
+        }
+        return filter != VK_FILTER_LINEAR || (sourceFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+    }
+
+    private static void requireBlitFeatures(int sourceFormat, int destinationFormat, int filter) {
+        int sourceFeatures = optimalTilingFeatures(sourceFormat);
+        int destinationFeatures = sourceFormat == destinationFormat ? sourceFeatures : optimalTilingFeatures(destinationFormat);
+        if ((sourceFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0 || (destinationFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) == 0)
+            throw new IllegalArgumentException("Native formats do not support this image blit: " + sourceFormat + " -> " + destinationFormat);
+        if (filter == VK_FILTER_LINEAR && (sourceFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0)
+            throw new IllegalArgumentException("Native source format does not support linear image blits: " + sourceFormat);
     }
 
 

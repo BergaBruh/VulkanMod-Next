@@ -8,6 +8,8 @@ import net.vulkanmod.interfaces.VertexFormatMixed;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.Vulkan;
 import net.vulkanmod.vulkan.device.DeviceManager;
+import net.vulkanmod.vulkan.framebuffer.RenderPass;
+import net.vulkanmod.vulkan.memory.MemoryManager;
 import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -15,6 +17,7 @@ import org.lwjgl.vulkan.*;
 
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.ToLongFunction;
 
@@ -265,6 +268,39 @@ public class GraphicsPipeline extends Pipeline {
         });
     }
 
+    public void evictRenderPass(RenderPass deadPass) {
+        if (closed || deadPass == null || graphicsPipelines.isEmpty()) {
+            return;
+        }
+        List<Long> retired = null;
+        var iterator = graphicsPipelines.object2LongEntrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            if (entry.getKey().renderPass == deadPass) {
+                if (retired == null) {
+                    retired = new ArrayList<>(4);
+                }
+                retired.add(entry.getLongValue());
+                iterator.remove();
+            }
+        }
+        if (retired != null) {
+            List<Long> handlesToDestroy = retired;
+            MemoryManager memoryManager = MemoryManager.getInstance();
+            if (memoryManager != null) {
+                memoryManager.addFrameOp(() -> {
+                    for (long handle : handlesToDestroy) {
+                        vkDestroyPipeline(DeviceManager.vkDevice, handle, null);
+                    }
+                });
+            } else {
+                for (long handle : handlesToDestroy) {
+                    vkDestroyPipeline(DeviceManager.vkDevice, handle, null);
+                }
+            }
+        }
+    }
+
     public void cleanUp() {
         if (closed) return;
         closed = true;
@@ -425,6 +461,12 @@ public class GraphicsPipeline extends Pipeline {
                     }
                     else if (type == VertexFormatElement.Type.INT && elementCount == 1) {
                         posDescription.format(VK_FORMAT_R32_SINT);
+                        posDescription.offset(offset);
+
+                        offset += 4;
+                    }
+                    else if (type == VertexFormatElement.Type.UBYTE && elementCount == 4) {
+                        posDescription.format(VK_FORMAT_R8G8B8A8_UINT);
                         posDescription.offset(offset);
 
                         offset += 4;

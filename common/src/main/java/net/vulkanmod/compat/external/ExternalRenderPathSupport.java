@@ -8,6 +8,7 @@ import java.util.Locale;
 public final class ExternalRenderPathSupport {
     public static final String MODE_PROPERTY = "vulkanmod.compat.externalLod";
     public static final String DRAW_PROPERTY = "vulkanmod.compat.externalLod.draw";
+    public static final String DIRECT_TO_MAIN_PROPERTY = "vulkanmod.compat.externalLod.directToMain";
 
     private static final Mode MODE = Mode.fromProperty(System.getProperty(MODE_PROPERTY));
 
@@ -31,11 +32,17 @@ public final class ExternalRenderPathSupport {
     }
 
     public static boolean shouldDrawExternalLodBridgeDirectlyToMainFramebuffer() {
-        return shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(MODE, System.getProperty(DRAW_PROPERTY));
+        return shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(
+                MODE, System.getProperty(DRAW_PROPERTY), System.getProperty(DIRECT_TO_MAIN_PROPERTY));
     }
 
     static boolean shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(Mode mode, String drawProperty) {
-        return shouldDrawExternalLodBridge(mode, drawProperty);
+        return shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(mode, drawProperty, null);
+    }
+
+    static boolean shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(Mode mode, String drawProperty, String directToMainProperty) {
+        return shouldDrawExternalLodBridge(mode, drawProperty)
+                && Boolean.parseBoolean(directToMainProperty == null ? "false" : directToMainProperty);
     }
 
     public static boolean shouldSkipExternalLodApplyPass() {
