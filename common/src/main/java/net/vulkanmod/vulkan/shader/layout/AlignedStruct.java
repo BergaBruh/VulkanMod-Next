@@ -8,24 +8,30 @@ import java.util.List;
 public abstract class AlignedStruct {
 
     protected List<Uniform> uniforms = new ArrayList<>();
+    private final Uniform[] uniformArray;
     protected int size;
 
     protected AlignedStruct(List<Uniform.Info> infoList, int size) {
         this.size = size;
 
-        if(infoList == null)
+        if (infoList == null || infoList.isEmpty()) {
+            this.uniformArray = new Uniform[0];
             return;
-
-        for(Uniform.Info info : infoList) {
-
-            Uniform uniform = Uniform.createField(info);
-            this.uniforms.add(uniform);
         }
+
+        Uniform[] arr = new Uniform[infoList.size()];
+        for (int i = 0; i < arr.length; i++) {
+            Uniform uniform = Uniform.createField(infoList.get(i));
+            this.uniforms.add(uniform);
+            arr[i] = uniform;
+        }
+        this.uniformArray = arr;
     }
 
     public void update(long ptr) {
-        for(Uniform uniform : this.uniforms) {
-            uniform.update(ptr);
+        Uniform[] arr = this.uniformArray;
+        for (int i = 0, len = arr.length; i < len; i++) {
+            arr[i].update(ptr);
         }
     }
 

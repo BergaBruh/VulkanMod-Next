@@ -8,6 +8,7 @@ import net.vulkanmod.vulkan.memory.MemoryManager;
 import net.vulkanmod.vulkan.memory.StagingBuffer;
 import net.vulkanmod.vulkan.queue.CommandPool;
 import net.vulkanmod.vulkan.queue.GraphicsQueue;
+import net.vulkanmod.vulkan.util.VUtil;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -27,6 +28,8 @@ import static org.lwjgl.vulkan.VK10.*;
 
 public class VulkanImage {
     public static int DefaultFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    public static final int UNCHANGED_UPLOAD_CACHE_MAX_BYTES = 4096;
+    private static final long BYTE_ARRAY_BASE_OFFSET = VUtil.UNSAFE.arrayBaseOffset(byte[].class);
 
     private static final VkDevice DEVICE = Vulkan.getVkDevice();
 
@@ -61,10 +64,17 @@ public class VulkanImage {
 
     private int rasterMipLevels;
     private int bottomUpMipLevels;
+    private byte[] lastUploadedBytes;
+    private boolean lastUploadedBytesValid;
 
     public boolean isRowsBottomUp() { return this.rowsBottomUp; }
 
+    public void invalidateUploadCache() {
+        this.lastUploadedBytesValid = false;
+    }
+
     public void recordRasterOrigin(boolean bottomUp) {
+        this.lastUploadedBytesValid = false;
         this.rowsBottomUp = bottomUp;
         this.rasterMipLevels |= 1;
         this.bottomUpMipLevels = bottomUp ? this.bottomUpMipLevels | 1 : this.bottomUpMipLevels & ~1;
@@ -76,6 +86,7 @@ public class VulkanImage {
     }
 
     void recordGeneratedMipmaps() {
+        this.lastUploadedBytesValid = false;
         int levels = this.mipLevels == 32 ? -1 : (1 << this.mipLevels) - 1;
         this.rasterMipLevels = (this.rasterMipLevels & 1) != 0 ? levels : 0;
         this.bottomUpMipLevels = this.rowsBottomUp ? levels : 0;
@@ -263,43 +274,170 @@ public class VulkanImage {
         }
     }
 
+    public static boolean isEligibleForUnchangedUploadCache(int usage, int format, int mipLevels, int width, int height, int formatSize) {
+        if (mipLevels != 1 || formatSize <= 0 || width <= 0 || height <= 0 || isDepthFormat(format)) {
+            return false;
+        }
+        if ((usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0) {
+            return false;
+        }
+        if ((usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                | VK_IMAGE_USAGE_STORAGE_BIT)) != 0) {
+            return false;
+        }
+        long totalBytes = (long) width * (long) height * (long) formatSize;
+        return totalBytes > 0L && totalBytes <= UNCHANGED_UPLOAD_CACHE_MAX_BYTES;
+    }
+
+    public static boolean matchesStridedBytes(long srcAddress, int rowBytes, long srcRowStride, int rowCount, byte[] cached) {
+        long totalBytes = (long) rowBytes * (long) rowCount;
+        if (cached == null || cached.length != totalBytes) {
+            return false;
+        }
+        if (rowCount == 1 || srcRowStride == rowBytes) {
+            return bytesEqual(srcAddress, cached, 0, (int) totalBytes);
+        }
+        int dstOff = 0;
+        for (int row = 0; row < rowCount; row++) {
+            if (!bytesEqual(srcAddress + (long) row * srcRowStride, cached, dstOff, rowBytes)) {
+                return false;
+            }
+            dstOff += rowBytes;
+        }
+        return true;
+    }
+
+    public static void copyStridedBytes(long srcAddress, int rowBytes, long srcRowStride, int rowCount, byte[] dst) {
+        if (rowCount == 1 || srcRowStride == rowBytes) {
+            VUtil.UNSAFE.copyMemory(null, srcAddress, dst, BYTE_ARRAY_BASE_OFFSET, (long) rowBytes * (long) rowCount);
+        } else {
+            int dstOff = 0;
+            for (int row = 0; row < rowCount; row++) {
+                VUtil.UNSAFE.copyMemory(null, srcAddress + (long) row * srcRowStride, dst, BYTE_ARRAY_BASE_OFFSET + dstOff, rowBytes);
+                dstOff += rowBytes;
+            }
+        }
+    }
+
+    private static boolean bytesEqual(long srcAddress, byte[] cached, int dstOff, int len) {
+        int i = 0;
+        int limit8 = len & ~7;
+        long dstBase = BYTE_ARRAY_BASE_OFFSET + dstOff;
+        for (; i < limit8; i += 8) {
+            if (VUtil.UNSAFE.getLong(srcAddress + i) != VUtil.UNSAFE.getLong(cached, dstBase + i)) {
+                return false;
+            }
+        }
+        for (; i < len; i++) {
+            if (VUtil.UNSAFE.getByte(srcAddress + i) != cached[dstOff + i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void uploadSubTextureAsync(int mipLevel, int width, int height, int xOffset, int yOffset, int unpackSkipRows, int unpackSkipPixels, int unpackRowLength, ByteBuffer buffer) {
-        SubTextureUploadSlice slice = SubTextureUploadSlice.resolve(
-                width, height, unpackSkipRows, unpackSkipPixels, unpackRowLength, this.formatSize, buffer.remaining()
-        );
-        if (slice == null) {
+        if (width <= 0 || height <= 0) {
             return;
+        }
+        int availableBytes = buffer.remaining();
+        if (availableBytes < 0) {
+            throw new IllegalArgumentException("Available source bytes must be non-negative: " + availableBytes);
+        }
+
+        boolean packSubRegion = false;
+        long srcByteOffset = 0L;
+        int rowBytes = availableBytes;
+        long srcRowStride = availableBytes;
+        int rowCount = 1;
+        long uploadBytes = availableBytes;
+        int bufferRowLength = unpackRowLength;
+        long fallbackCopyOffset = 0L;
+
+        if (this.formatSize > 0 && unpackSkipRows >= 0 && unpackSkipPixels >= 0) {
+            int effectiveRowLength = unpackRowLength > 0 ? unpackRowLength : width;
+            if (effectiveRowLength >= width) {
+                long rowBytesLong = (long) width * this.formatSize;
+                long rowStrideLong = (long) effectiveRowLength * this.formatSize;
+                long srcStart = ((long) unpackSkipRows * effectiveRowLength + unpackSkipPixels) * this.formatSize;
+                long requiredEnd = srcStart + (long) (height - 1) * rowStrideLong + rowBytesLong;
+                long packedUploadBytes = rowBytesLong * height;
+
+                if (srcStart >= 0L
+                        && requiredEnd >= srcStart
+                        && requiredEnd <= availableBytes
+                        && rowBytesLong <= Integer.MAX_VALUE
+                        && packedUploadBytes <= Integer.MAX_VALUE) {
+                    packSubRegion = true;
+                    srcByteOffset = srcStart;
+                    rowBytes = (int) rowBytesLong;
+                    srcRowStride = rowStrideLong;
+                    rowCount = height;
+                    uploadBytes = packedUploadBytes;
+                    bufferRowLength = width;
+                }
+            }
+        }
+        if (!packSubRegion) {
+            fallbackCopyOffset = ((long) unpackRowLength * unpackSkipRows + unpackSkipPixels) * this.formatSize;
+        }
+
+        boolean fullImageUpload = (mipLevel == 0 && xOffset == 0 && yOffset == 0
+                && width == this.width && height == this.height);
+        boolean cacheEligible = fullImageUpload && packSubRegion
+                && isEligibleForUnchangedUploadCache(this.usage, this.format, this.mipLevels, this.width, this.height, this.formatSize)
+                && uploadBytes == (long) this.width * (long) this.height * (long) this.formatSize;
+        long srcAddress = packSubRegion ? MemoryUtil.memAddress(buffer) + srcByteOffset : 0L;
+
+        if (cacheEligible
+                && this.lastUploadedBytesValid
+                && this.currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                && this.rasterMipLevels == 0
+                && this.bottomUpMipLevels == 0
+                && !this.rowsBottomUp
+                && matchesStridedBytes(srcAddress, rowBytes, srcRowStride, rowCount, this.lastUploadedBytes)) {
+            return;
+        }
+        if (!cacheEligible) {
+            this.lastUploadedBytesValid = false;
         }
 
         if (net.vulkanmod.compat.observer.CompatProfiler.ENABLED) {
-            net.vulkanmod.compat.observer.CompatProfiler.textureUploadBytes += slice.uploadBytes();
+            net.vulkanmod.compat.observer.CompatProfiler.textureUploadBytes += uploadBytes;
         }
 
         GraphicsQueue graphicsQueue = DeviceManager.getGraphicsQueue();
         CommandPool.CommandBuffer commandBuffer = graphicsQueue.getCommandBuffer();
-        try (MemoryStack stack = stackPush()) {
-            transferDstLayout(stack, commandBuffer.getHandle());
+        if (this.currentLayout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+            try (MemoryStack stack = stackPush()) {
+                transferDstLayout(stack, commandBuffer.getHandle());
+            }
         }
 
         StagingBuffer stagingBuffer = Vulkan.getStagingBuffer();
         stagingBuffer.align(this.formatSize);
 
         long copyBufferOffset;
-        if (slice.packSubRegion()) {
-            long srcAddress = MemoryUtil.memAddress(buffer) + slice.srcByteOffset();
-            stagingBuffer.copyStrided(srcAddress, slice.rowBytes(), slice.srcRowStride(), slice.rowCount());
+        if (packSubRegion) {
+            stagingBuffer.copyStrided(srcAddress, rowBytes, srcRowStride, rowCount);
             copyBufferOffset = stagingBuffer.getOffset();
         } else {
-            stagingBuffer.copyBuffer((int) slice.uploadBytes(), buffer);
-            copyBufferOffset = stagingBuffer.getOffset() + slice.fallbackCopyOffset();
+            stagingBuffer.copyBuffer((int) uploadBytes, buffer);
+            copyBufferOffset = stagingBuffer.getOffset() + fallbackCopyOffset;
         }
 
         if (graphicsQueue.isRecording()) {
             graphicsQueue.queueBufferToImageCopy(stagingBuffer.getId(), this, mipLevel, width, height, xOffset, yOffset,
-                    copyBufferOffset, slice.bufferRowLength(), height);
+                    copyBufferOffset, bufferRowLength, height);
         } else {
             ImageUtil.copyBufferToImageCmd(commandBuffer.getHandle(), stagingBuffer.getId(), id, mipLevel, width, height, xOffset, yOffset,
-                    copyBufferOffset, slice.bufferRowLength(), height);
+                    copyBufferOffset, bufferRowLength, height);
+            if (shouldTransitionToReadOnlyAfterUpload(this.usage, this.mipLevels, mipLevel, width, height)) {
+                try (MemoryStack stack = stackPush()) {
+                    readOnlyLayout(stack, commandBuffer.getHandle());
+                }
+            }
         }
         if (xOffset == 0 && yOffset == 0 && width == Math.max(1, this.width >> mipLevel)
                 && height == Math.max(1, this.height >> mipLevel)) {
@@ -311,24 +449,42 @@ public class VulkanImage {
 
         long fence = graphicsQueue.endIfNeeded(commandBuffer);
         if (fence != VK_NULL_HANDLE)
-
             Synchronization.INSTANCE.addCommandBuffer(commandBuffer);
+
+        if (cacheEligible) {
+            byte[] cache = this.lastUploadedBytes;
+            int totalBytes = (int) uploadBytes;
+            if (cache == null || cache.length != totalBytes) {
+                cache = new byte[totalBytes];
+                this.lastUploadedBytes = cache;
+            }
+            copyStridedBytes(srcAddress, rowBytes, srcRowStride, rowCount, cache);
+            this.lastUploadedBytesValid = true;
+        }
     }
 
     private void transferDstLayout(MemoryStack stack, VkCommandBuffer commandBuffer) {
         transitionImageLayout(stack, commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     }
 
+    public static boolean shouldTransitionToReadOnlyAfterUpload(int usage, int mipLevels, int mipLevel, int width, int height) {
+        return (usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0
+                && (mipLevels <= 1 || mipLevel >= mipLevels - 1 || width <= 1 || height <= 1);
+    }
+
     public void readOnlyLayout() {
         if (this.currentLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
             return;
 
-        CommandPool.CommandBuffer commandBuffer = DeviceManager.getGraphicsQueue().getCommandBuffer();
+        GraphicsQueue graphicsQueue = DeviceManager.getGraphicsQueue();
+        CommandPool.CommandBuffer commandBuffer = graphicsQueue.getCommandBuffer();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             readOnlyLayout(stack, commandBuffer.getHandle());
         }
-        DeviceManager.getGraphicsQueue().submitCommands(commandBuffer);
-        Synchronization.INSTANCE.addCommandBuffer(commandBuffer);
+        long fence = graphicsQueue.endIfNeeded(commandBuffer);
+        if (fence != VK_NULL_HANDLE) {
+            Synchronization.INSTANCE.addCommandBuffer(commandBuffer);
+        }
     }
 
     public void readOnlyLayout(MemoryStack stack, VkCommandBuffer commandBuffer) {
@@ -446,12 +602,12 @@ public class VulkanImage {
         barrier.dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
         barrier.image(image.getId());
 
-        barrier.subresourceRange().baseMipLevel(baseLevel);
-        barrier.subresourceRange().levelCount(VK_REMAINING_MIP_LEVELS);
-        barrier.subresourceRange().baseArrayLayer(0);
-        barrier.subresourceRange().layerCount(VK_REMAINING_ARRAY_LAYERS);
-
-        barrier.subresourceRange().aspectMask(image.aspect);
+        barrier.subresourceRange()
+                .baseMipLevel(baseLevel)
+                .levelCount(VK_REMAINING_MIP_LEVELS)
+                .baseArrayLayer(0)
+                .layerCount(VK_REMAINING_ARRAY_LAYERS)
+                .aspectMask(image.aspect);
 
         barrier.srcAccessMask(srcAccessMask);
         barrier.dstAccessMask(dstAccessMask);
@@ -480,6 +636,8 @@ public class VulkanImage {
     }
 
     public void doFree() {
+        this.lastUploadedBytesValid = false;
+        this.lastUploadedBytes = null;
         if (this.id == 0L)
             return;
 

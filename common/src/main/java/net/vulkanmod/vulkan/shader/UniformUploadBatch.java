@@ -39,6 +39,32 @@ public final class UniformUploadBatch {
         if (count > offsets.limit()) throw new IllegalArgumentException("Insufficient uniform offset entries");
         if (offsets.isReadOnly()) throw new ReadOnlyBufferException();
 
+        if (count == 1) {
+            Block block = Objects.requireNonNull(blocks.get(0), "block");
+            int size = alignedSize(block.getSize(), alignment);
+            Destination own = block.getUniformBuffer();
+            if (own == null) {
+                long start = checkedEnd(global.getUsedBytes(), 0);
+                checkedEnd(start, size);
+                global.checkCapacity(size);
+                offsets.put(0, (int) global.getUsedBytes());
+                block.update(global.getPointer());
+                global.updateOffset(size);
+            } else if (own == global) {
+                long start = checkedEnd(global.getUsedBytes(), 0);
+                checkedEnd(start, size);
+                global.checkCapacity(size);
+                offsets.put(0, (int) global.getUsedBytes());
+            } else {
+                checkedEnd(global.getUsedBytes(), 0);
+                checkedEnd(own.getUsedBytes(), size);
+                global.checkCapacity(0);
+                own.checkCapacity(size);
+                offsets.put(0, (int) own.getUsedBytes());
+            }
+            return;
+        }
+
         long start = checkedEnd(global.getUsedBytes(), 0);
         long cursor = start;
         long peak = start;
@@ -76,7 +102,13 @@ public final class UniformUploadBatch {
     public static int alignedSize(int bytes, int alignment) {
         if (bytes < 0) throw new IllegalArgumentException("Uniform size cannot be negative");
         if (alignment <= 0) throw new IllegalArgumentException("Uniform alignment must be positive");
-        long aligned = ((long) bytes + alignment - 1) / alignment * alignment;
+        long aligned;
+        if ((alignment & (alignment - 1)) == 0) {
+            long mask = (long) alignment - 1L;
+            aligned = ((long) bytes + mask) & ~mask;
+        } else {
+            aligned = ((long) bytes + alignment - 1) / alignment * alignment;
+        }
         if (aligned > Integer.MAX_VALUE) throw new IllegalArgumentException("Aligned uniform size exceeds the integer range");
         return (int) aligned;
     }

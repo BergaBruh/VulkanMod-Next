@@ -144,18 +144,29 @@ public abstract class VTextureSelector {
 
     public static void bindShaderTextures(Pipeline pipeline) {
         var descriptors = pipeline.getImageDescriptors();
-        for (int i = 0; i < descriptors.size(); i++) {
+        int size = descriptors.size();
+        if (size == 0) {
+            return;
+        }
+        ShaderMixed owner = null;
+        boolean ownerResolved = false;
+        for (int i = 0; i < size; i++) {
             ImageDescriptor descriptor = descriptors.get(i);
             if (descriptor.usesVanillaTextureBinding()) {
-                Object shader = RenderSystem.getShader();
-                bindShaderTexture(pipeline, descriptor, shader instanceof ShaderMixed owner ? owner : null);
+                if (!ownerResolved) {
+                    Object shader = RenderSystem.getShader();
+                    owner = shader instanceof ShaderMixed mixed ? mixed : null;
+                    ownerResolved = true;
+                }
+                bindShaderTexture(pipeline, descriptor, owner);
             }
         }
     }
 
     public static void bindShaderTextures(Pipeline pipeline, ShaderMixed owner) {
         var descriptors = pipeline.getImageDescriptors();
-        for (int i = 0; i < descriptors.size(); i++) {
+        int size = descriptors.size();
+        for (int i = 0; i < size; i++) {
             ImageDescriptor descriptor = descriptors.get(i);
             if (descriptor.usesVanillaTextureBinding()) bindShaderTexture(pipeline, descriptor, owner);
         }
@@ -173,9 +184,10 @@ public abstract class VTextureSelector {
         int namedTexture = owner == null ? -1 : owner.samplerTextureId(pipeline, state.name);
         final int shaderTexture = namedTexture != -1 ? namedTexture : RenderSystem.getShaderTexture(unit);
         GlTexture texture = GlTexture.getTexture(shaderTexture);
+        VulkanImage vulkanImage = texture != null ? texture.getVulkanImage() : null;
 
-        if (texture != null && texture.getVulkanImage() != null) {
-            VTextureSelector.bindTexture(unit, texture.getVulkanImage());
+        if (vulkanImage != null) {
+            VTextureSelector.bindTexture(unit, vulkanImage);
         }
         else {
             VulkanImage fallback = getMissingTextureFallback();

@@ -33,6 +33,8 @@ public class GraphicsPipeline extends Pipeline {
 
     private final GraphicsShaderStages shaderStages;
     private final GraphicsShaderStages.TessellationState tessellationState;
+    private PipelineState lastState;
+    private long lastHandle = VK_NULL_HANDLE;
     private boolean closed;
 
     GraphicsPipeline(Builder builder) {
@@ -79,14 +81,26 @@ public class GraphicsPipeline extends Pipeline {
 
     public long getHandle(PipelineState state) {
         if (closed) throw new IllegalStateException("Graphics pipeline is closed");
-        if (net.vulkanmod.compat.observer.CompatProfiler.ENABLED) {
-            if (graphicsPipelines.containsKey(state)) {
+        PipelineState cachedState = this.lastState;
+        if (cachedState != null && (cachedState == state || cachedState.equals(state))) {
+            if (net.vulkanmod.compat.observer.CompatProfiler.ENABLED) {
                 net.vulkanmod.compat.observer.CompatProfiler.shaderCacheHits++;
-            } else {
+            }
+            return this.lastHandle;
+        }
+        long handle = graphicsPipelines.getOrDefault(state, VK_NULL_HANDLE);
+        if (handle == VK_NULL_HANDLE) {
+            if (net.vulkanmod.compat.observer.CompatProfiler.ENABLED) {
                 net.vulkanmod.compat.observer.CompatProfiler.shaderCacheMisses++;
             }
+            handle = createGraphicsPipeline(state);
+            graphicsPipelines.put(state, handle);
+        } else if (net.vulkanmod.compat.observer.CompatProfiler.ENABLED) {
+            net.vulkanmod.compat.observer.CompatProfiler.shaderCacheHits++;
         }
-        return graphicsPipelines.computeIfAbsent(state, (ToLongFunction<PipelineState>) this::createGraphicsPipeline);
+        this.lastState = state;
+        this.lastHandle = handle;
+        return handle;
     }
 
     private long createGraphicsPipeline(PipelineState state) {
@@ -285,6 +299,8 @@ public class GraphicsPipeline extends Pipeline {
             }
         }
         if (retired != null) {
+            this.lastState = null;
+            this.lastHandle = VK_NULL_HANDLE;
             List<Long> handlesToDestroy = retired;
             MemoryManager memoryManager = MemoryManager.getInstance();
             if (memoryManager != null) {
@@ -317,6 +333,8 @@ public class GraphicsPipeline extends Pipeline {
     }
 
     private void destroyGraphicsPipelines() {
+        this.lastState = null;
+        this.lastHandle = VK_NULL_HANDLE;
         try (var release = new ResourceRollback()) {
             graphicsPipelines.forEach((state, handle) ->
                     release.add(() -> vkDestroyPipeline(DeviceManager.vkDevice, handle, null)));

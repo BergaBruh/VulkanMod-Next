@@ -5,8 +5,6 @@ import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.framebuffer.RenderPass;
 import net.vulkanmod.vulkan.VRenderSystem;
 
-import java.util.Objects;
-
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK10.VK_COMPARE_OP_EQUAL;
 
@@ -27,14 +25,15 @@ public class PipelineState {
         int stencilState = getStencilState();
         int logicOp = getLogicOpState();
 
-        if(currentState.checkEquals(assemblyRasterState, blendState, depthState, stencilState, logicOp, currentColorMask, renderPass))
-            return currentState;
+        PipelineState state = currentState;
+        if (state.checkEquals(assemblyRasterState, blendState, depthState, stencilState, logicOp, currentColorMask, renderPass))
+            return state;
         else
             return currentState = new PipelineState(assemblyRasterState, blendState, depthState, stencilState, logicOp, currentColorMask, renderPass);
     }
 
     public static int getBlendState() {
-        return BlendState.getState(blendInfo);
+        return blendInfo.enabled ? BlendState.getState(blendInfo) : 0;
     }
 
     public static int getAssemblyRasterState() {
@@ -61,7 +60,10 @@ public class PipelineState {
     }
 
     public static int getStencilState() {
-        return StencilState.encode(VRenderSystem.stencilTest,
+        if (!VRenderSystem.stencilTest) {
+            return 0;
+        }
+        return StencilState.encode(true,
                 VRenderSystem.stencilFunc,
                 VRenderSystem.stencilFailOp,
                 VRenderSystem.stencilPassOp,
@@ -69,23 +71,22 @@ public class PipelineState {
     }
 
     public static int getLogicOpState() {
-        int logicOpState = 0;
+        if (!VRenderSystem.logicOp) {
+            return 0;
+        }
 
-        logicOpState |= VRenderSystem.logicOp ? LogicOpState.ENABLE_BIT : 0;
-
-        logicOpState |= LogicOpState.encodeLogicOpFun(VRenderSystem.logicOpFun);
-
-        return logicOpState;
+        return LogicOpState.ENABLE_BIT | LogicOpState.encodeLogicOpFun(VRenderSystem.logicOpFun);
     }
 
     final RenderPass renderPass;
 
-    int assemblyRasterState;
-    int blendState_i;
-    int depthState_i;
-    int stencilState_i;
-    int colorMask_i;
-    int logicOp_i;
+    final int assemblyRasterState;
+    final int blendState_i;
+    final int depthState_i;
+    final int stencilState_i;
+    final int colorMask_i;
+    final int logicOp_i;
+    private final int hashCode;
 
     public PipelineState(int assemblyRasterState, int blendState, int depthState, int stencilState, int logicOp, int colorMask, RenderPass renderPass) {
         this.renderPass = renderPass;
@@ -96,6 +97,16 @@ public class PipelineState {
         this.stencilState_i = stencilState;
         this.colorMask_i = colorMask;
         this.logicOp_i = logicOp;
+
+        int h = 1;
+        h = 31 * h + blendState;
+        h = 31 * h + depthState;
+        h = 31 * h + stencilState;
+        h = 31 * h + logicOp;
+        h = 31 * h + assemblyRasterState;
+        h = 31 * h + colorMask;
+        h = 31 * h + (renderPass != null ? renderPass.hashCode() : 0);
+        this.hashCode = h;
     }
 
     private boolean checkEquals(int assemblyRasterState, int blendState, int depthState, int stencilState, int logicOp, int colorMask, RenderPass renderPass) {
@@ -123,7 +134,7 @@ public class PipelineState {
 
     @Override
     public int hashCode() {
-        return Objects.hash(blendState_i, depthState_i, stencilState_i, logicOp_i, assemblyRasterState, colorMask_i, renderPass);
+        return this.hashCode;
     }
 
     public boolean stencilTestEnabled() {

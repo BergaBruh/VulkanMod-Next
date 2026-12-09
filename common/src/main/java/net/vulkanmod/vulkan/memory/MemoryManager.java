@@ -1,5 +1,6 @@
 package net.vulkanmod.vulkan.memory;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.vulkanmod.Initializer;
@@ -8,7 +9,6 @@ import net.vulkanmod.render.texture.SpriteUtil;
 import net.vulkanmod.vulkan.Vulkan;
 import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.texture.VulkanImage;
-import net.vulkanmod.vulkan.util.Pair;
 import net.vulkanmod.vulkan.util.VkResult;
 import org.apache.commons.lang3.Validate;
 import org.lwjgl.PointerBuffer;
@@ -20,7 +20,6 @@ import org.lwjgl.vulkan.VkBufferCreateInfo;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 
 import java.nio.LongBuffer;
-import java.util.List;
 import java.util.function.Consumer;
 
 import static org.lwjgl.system.MemoryStack.stackPush;
@@ -49,7 +48,8 @@ public class MemoryManager {
     private ObjectArrayList<VulkanImage>[] freeableImages = new ObjectArrayList[Frames];
 
     private ObjectArrayList<Runnable>[] frameOps = new ObjectArrayList[Frames];
-    private ObjectArrayList<Pair<AreaBuffer, Integer>>[] segmentsToFree = new ObjectArrayList[Frames];
+    private ObjectArrayList<AreaBuffer>[] segmentBuffersToFree = new ObjectArrayList[Frames];
+    private IntArrayList[] segmentOffsetsToFree = new IntArrayList[Frames];
 
     private ObjectArrayList<StackTraceElement[]>[] stackTraces;
 
@@ -89,7 +89,8 @@ public class MemoryManager {
             this.freeableImages[i] = new ObjectArrayList<>();
 
             this.frameOps[i] = new ObjectArrayList<>();
-            this.segmentsToFree[i] = new ObjectArrayList<>();
+            this.segmentBuffersToFree[i] = new ObjectArrayList<>();
+            this.segmentOffsetsToFree[i] = new IntArrayList();
         }
 
         if (DEBUG) {
@@ -108,7 +109,9 @@ public class MemoryManager {
     }
 
     public void setCurrentFrame(int frame) {
-        Validate.isTrue(frame < Frames, "Out of bounds frame index");
+        if (frame < 0 || frame >= Frames) {
+            throw new IllegalArgumentException("Out of bounds frame index");
+        }
         this.currentFrame = frame;
     }
 
@@ -311,36 +314,41 @@ public class MemoryManager {
     }
 
     public void doFrameOps(int frame) {
-        for (Runnable runnable : this.frameOps[frame]) {
-            runnable.run();
+        ObjectArrayList<Runnable> ops = this.frameOps[frame];
+        if (ops.isEmpty()) {
+            return;
         }
-
-        this.frameOps[frame].clear();
+        for (int i = 0; i < ops.size(); i++) {
+            ops.get(i).run();
+        }
+        ops.clear();
     }
 
     private void freeBuffers(int frame) {
-        List<Buffer.BufferInfo> bufferList = freeableBuffers[frame];
-        for (Buffer.BufferInfo bufferInfo : bufferList) {
+        ObjectArrayList<Buffer.BufferInfo> bufferList = freeableBuffers[frame];
+        int size = bufferList.size();
+        if (size > 0) {
+            for (int i = 0; i < size; i++) {
+                freeBuffer(bufferList.get(i));
+            }
+            bufferList.clear();
 
-            freeBuffer(bufferInfo);
+            if (DEBUG)
+                stackTraces[frame].clear();
         }
 
-        bufferList.clear();
-
-        if (DEBUG)
-            stackTraces[frame].clear();
-
-        this.freeImages();
+        this.freeImages(frame);
     }
 
-    private void freeImages() {
-        List<VulkanImage> bufferList = freeableImages[currentFrame];
-        for (VulkanImage image : bufferList) {
-
-            image.doFree();
+    private void freeImages(int frame) {
+        ObjectArrayList<VulkanImage> imageList = freeableImages[frame];
+        int size = imageList.size();
+        if (size > 0) {
+            for (int i = 0; i < size; i++) {
+                imageList.get(i).doFree();
+            }
+            imageList.clear();
         }
-
-        bufferList.clear();
     }
 
     private void checkBuffer(Buffer.BufferInfo bufferInfo) {
@@ -350,16 +358,22 @@ public class MemoryManager {
     }
 
     private void freeSegments(int frame) {
-        var list = this.segmentsToFree[frame];
-        for (var pair : list) {
-            pair.first.setSegmentFree(pair.second);
+        ObjectArrayList<AreaBuffer> buffersList = this.segmentBuffersToFree[frame];
+        int size = buffersList.size();
+        if (size == 0) {
+            return;
         }
-
-        list.clear();
+        IntArrayList offsetsList = this.segmentOffsetsToFree[frame];
+        for (int i = 0; i < size; i++) {
+            buffersList.get(i).setSegmentFree(offsetsList.getInt(i));
+        }
+        buffersList.clear();
+        offsetsList.clear();
     }
 
     public void addToFreeSegment(AreaBuffer areaBuffer, int offset) {
-        this.segmentsToFree[this.currentFrame].add(new Pair<>(areaBuffer, offset));
+        this.segmentBuffersToFree[this.currentFrame].add(areaBuffer);
+        this.segmentOffsetsToFree[this.currentFrame].add(offset);
     }
 
     public int getNativeMemoryMB() {

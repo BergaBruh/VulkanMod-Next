@@ -1,35 +1,26 @@
 package net.vulkanmod.render.model.quad;
 
-import java.util.concurrent.ConcurrentHashMap;
+import net.vulkanmod.render.optimization.WeakInterner;
+
+import java.util.Arrays;
 
 public class BakedQuadDeduplicator {
 
-    private static final ConcurrentHashMap<IntArrayKey, int[]> VERTICES_CACHE = new ConcurrentHashMap<>();
+    private static final WeakInterner<int[]> VERTICES_CACHE = new WeakInterner<>(Arrays::hashCode, Arrays::equals);
 
     public static int[] deduplicateVertices(int[] vertices) {
-        if (vertices == null) return null;
-        return VERTICES_CACHE.computeIfAbsent(new IntArrayKey(vertices), key -> key.array);
+        return VERTICES_CACHE.intern(vertices);
     }
 
-    private static class IntArrayKey {
-        private final int[] array;
-        private final int hash;
+    public static int expungeStaleEntries() {
+        return VERTICES_CACHE.expungeStaleEntries();
+    }
 
-        public IntArrayKey(int[] array) {
-            this.array = array;
-            this.hash = java.util.Arrays.hashCode(array);
-        }
+    public static int cachedCount() {
+        return VERTICES_CACHE.size();
+    }
 
-        @Override
-        public int hashCode() {
-            return hash;
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            if (this == obj) return true;
-            if (!(obj instanceof IntArrayKey)) return false;
-            return java.util.Arrays.equals(this.array, ((IntArrayKey) obj).array);
-        }
+    public static void clear() {
+        VERTICES_CACHE.clear();
     }
 }

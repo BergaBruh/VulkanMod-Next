@@ -12,8 +12,10 @@ import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
+import net.vulkanmod.vulkan.framebuffer.RenderPass;
 import net.vulkanmod.vulkan.shader.GraphicsPipeline;
 import net.vulkanmod.vulkan.shader.Pipeline;
+import net.vulkanmod.vulkan.shader.PipelineState;
 import net.vulkanmod.vulkan.shader.SPIRVUtils;
 import net.vulkanmod.vulkan.shader.descriptor.ImageDescriptor;
 import net.vulkanmod.vulkan.shader.descriptor.ManualUBO;
@@ -24,7 +26,7 @@ import java.util.List;
 import static net.vulkanmod.vulkan.shader.SPIRVUtils.ShaderKind.*;
 import static org.lwjgl.vulkan.VK10.*;
 
-record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMode mode) {
+final class VulkanFlywheelPipeline {
     /**
      * ponytail: debug-only. Opaque geometry forced through the OIT passes carries alpha 1.0, which the
      * wavelet stack can only represent as an infinite absorber; the synthetic alpha keeps that input
@@ -32,6 +34,41 @@ record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMod
      */
     private static final boolean FORCED_ALPHA =
             Boolean.getBoolean("vulkanmod.compat.sable.flywheel.debug.oit.alpha");
+
+    private final GraphicsPipeline graphics;
+    private final ManualUBO frame;
+    private final OitMode mode;
+
+    // 1-slot MRU cache of PipelineState for this specialized shader variant (render-thread only).
+    private RenderPass cachedPass;
+    private int cachedRaster;
+    private int cachedBlend;
+    private int cachedDepth;
+    private int cachedColorMask;
+    private PipelineState cachedState;
+
+    VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMode mode) {
+        this.graphics = graphics;
+        this.frame = frame;
+        this.mode = mode;
+    }
+
+    GraphicsPipeline graphics() {
+        return graphics;
+    }
+
+    ManualUBO frame() {
+        return frame;
+    }
+
+    OitMode mode() {
+        return mode;
+    }
+
+    void clearCachedState() {
+        cachedPass = null;
+        cachedState = null;
+    }
 
     /** Which target a Flywheel program writes. NONE is the plain framebuffer pass. */
     enum OitMode {
@@ -121,6 +158,34 @@ record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMod
         }
     }
 
+    PipelineState resolveState(Material material, RenderPass pass) {
+        int raster = VulkanFlywheelMaterialState.rasterState(material);
+        int blend;
+        int depth;
+        int colorMask;
+        if (mode.isOit()) {
+            blend = VulkanFlywheelMaterialState.oitBlendState(mode);
+            depth = VulkanFlywheelMaterialState.oitDepthState();
+            colorMask = VulkanFlywheelMaterialState.colorMask(true);
+        } else {
+            blend = VulkanFlywheelMaterialState.blendState(material.transparency());
+            depth = VulkanFlywheelMaterialState.depthState(material.depthTest(), material.writeMask().depth());
+            colorMask = VulkanFlywheelMaterialState.colorMask(material.writeMask().color());
+        }
+        if (cachedState != null && cachedPass == pass && cachedRaster == raster && cachedBlend == blend
+                && cachedDepth == depth && cachedColorMask == colorMask) {
+            return cachedState;
+        }
+        PipelineState state = new PipelineState(raster, blend, depth, 0, 0, colorMask, pass);
+        cachedPass = pass;
+        cachedRaster = raster;
+        cachedBlend = blend;
+        cachedDepth = depth;
+        cachedColorMask = colorMask;
+        cachedState = state;
+        return state;
+    }
+
     void draw(VulkanFlywheelMesh mesh, StorageBuffer instances, StorageBuffer lightLut, StorageBuffer lightSections,
               int count, ByteBuffer frameBytes, Material material, VulkanImage texture, VulkanImage overlay,
               VulkanImage lightmap) {
@@ -129,8 +194,10 @@ record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMod
     }
 
     /**
-     * @param crumbling   destroy-stage texture, only for the crunching variant
-     * @param depthRange  OIT depth range target, only for coefficient/accumulate passes
+     * Standalone draw that captures and restores texture bindings and depth bias for a single draw call.
+     *
+     * @param crumbling    destroy-stage texture, only for the crumbling variant
+     * @param depthRange   OIT depth range target, only for coefficient/accumulate passes
      * @param coefficients OIT coefficient targets, only for the accumulate pass
      */
     void draw(VulkanFlywheelMesh mesh, StorageBuffer instances, StorageBuffer lightLut, StorageBuffer lightSections,
@@ -140,14 +207,20 @@ record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMod
             throw new IllegalArgumentException("Invalid Flywheel draw inputs");
         }
         var renderer = Renderer.getInstance();
-        if (!Renderer.isRecording() || renderer.getBoundRenderPass() == null) {
+        var pass = renderer.getBoundRenderPass();
+        if (!Renderer.isRecording() || pass == null) {
             throw new IllegalStateException("Flywheel draw requires an active Vulkan render pass");
         }
         var saved = VTextureSelector.captureBindings(0b111_1111);
         float biasUnits = renderer.getAppliedDepthBiasUnits();
         float biasFactor = renderer.getAppliedDepthBiasFactor();
+        float wantUnits = material.polygonOffset() ? -10f : 0f;
+        float wantFactor = material.polygonOffset() ? -1f : 0f;
+        boolean biasChanged = wantUnits != biasUnits || wantFactor != biasFactor;
         try {
-            Renderer.setDepthBias(material.polygonOffset() ? -10f : 0f, material.polygonOffset() ? -1f : 0f);
+            if (biasChanged) {
+                Renderer.setDepthBias(wantUnits, wantFactor);
+            }
             VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_MATERIAL, texture);
             VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_OVERLAY, overlay);
             VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_LIGHTMAP, lightmap);
@@ -162,20 +235,106 @@ record VulkanFlywheelPipeline(GraphicsPipeline graphics, ManualUBO frame, OitMod
                     VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_COEFFICIENTS + i, coefficients[i]);
                 }
             }
-            var pass = renderer.getBoundRenderPass();
-            renderer.bindGraphicsPipeline(graphics, mode.isOit()
-                    ? VulkanFlywheelMaterialState.createOit(material, mode, pass)
-                    : VulkanFlywheelMaterialState.create(material, pass));
-            frame.setSrc(MemoryUtil.memAddress(frameBytes), frameBytes.remaining());
-            graphics.bindDescriptorSets(Renderer.getCommandBuffer(), Renderer.getCurrentFrame(), instances, lightLut, lightSections);
+            submitBoundDraw(renderer, pass, mesh, instances, lightLut, lightSections, count,
+                    MemoryUtil.memAddress(frameBytes), material);
+        } finally {
+            saved.restore();
+            if (biasChanged) {
+                Renderer.setDepthBias(biasUnits, biasFactor);
+            }
+        }
+    }
+
+    /**
+     * Pass-scoped hot-path draw. Caller owns capturing/restoring {@link VTextureSelector} units 0..6,
+     * saving/restoring depth bias via {@code depthBias}, and verifying the active {@link RenderPass}.
+     */
+    void drawInPass(Renderer renderer, RenderPass pass, VulkanFlywheelMesh mesh, StorageBuffer instances,
+                    StorageBuffer lightLut, StorageBuffer lightSections, int count, long frameAddress,
+                    Material material, VulkanImage texture, VulkanImage overlay, VulkanImage lightmap,
+                    VulkanImage crumbling, VulkanImage depthRange, VulkanImage[] coefficients,
+                    DepthBiasTracker depthBias) {
+        if (count <= 0 || frameAddress == 0L) {
+            throw new IllegalArgumentException("Invalid Flywheel draw inputs");
+        }
+        depthBias.apply(material.polygonOffset());
+        VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_MATERIAL, texture);
+        if (VTextureSelector.getImage(VulkanFlywheelDraws.TEXTURE_OVERLAY) != overlay) {
+            VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_OVERLAY, overlay);
+        }
+        if (VTextureSelector.getImage(VulkanFlywheelDraws.TEXTURE_LIGHTMAP) != lightmap) {
+            VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_LIGHTMAP, lightmap);
+        }
+        if (crumbling != null && VTextureSelector.getImage(VulkanFlywheelDraws.TEXTURE_CRUMBLING) != crumbling) {
+            VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_CRUMBLING, crumbling);
+        }
+        if (depthRange != null && VTextureSelector.getImage(VulkanFlywheelDraws.TEXTURE_DEPTH_RANGE) != depthRange) {
+            VTextureSelector.bindTexture(VulkanFlywheelDraws.TEXTURE_DEPTH_RANGE, depthRange);
+        }
+        if (coefficients != null) {
+            for (int i = 0; i < coefficients.length; i++) {
+                int unit = VulkanFlywheelDraws.TEXTURE_COEFFICIENTS + i;
+                if (VTextureSelector.getImage(unit) != coefficients[i]) {
+                    VTextureSelector.bindTexture(unit, coefficients[i]);
+                }
+            }
+        }
+        submitBoundDraw(renderer, pass, mesh, instances, lightLut, lightSections, count, frameAddress, material);
+    }
+
+    private void submitBoundDraw(Renderer renderer, RenderPass pass, VulkanFlywheelMesh mesh, StorageBuffer instances,
+                                 StorageBuffer lightLut, StorageBuffer lightSections, int count, long frameAddress,
+                                 Material material) {
+        renderer.bindGraphicsPipeline(graphics, resolveState(material, pass));
+        frame.setSrc(frameAddress, VulkanFlywheelFrame.SIZE);
+        try {
+            graphics.bindDescriptorSets(Renderer.getCommandBuffer(), Renderer.getCurrentFrame(),
+                    instances, lightLut, lightSections);
             boolean colorWrite = mode.isOit() || material.writeMask().color();
-            boolean depthWrite = !mode.isOit() && material.writeMask().depth() && material.depthTest() != DepthTest.OFF;
+            boolean depthWrite = !mode.isOit() && material.writeMask().depth()
+                    && material.depthTest() != DepthTest.OFF;
             Renderer.getDrawer().drawIndexed(mesh.vertices().getId(), 0, mesh.indices().getId(), 0,
                     mesh.indices().indexType.type, mesh.indexCount(), count, colorWrite, depthWrite);
         } finally {
             frame.setSrc(0, 0);
-            saved.restore();
-            Renderer.setDepthBias(biasUnits, biasFactor);
+        }
+    }
+
+    static final class DepthBiasTracker {
+        private float savedUnits;
+        private float savedFactor;
+        private float currentUnits;
+        private float currentFactor;
+        private boolean active;
+
+        void begin(Renderer renderer) {
+            savedUnits = renderer.getAppliedDepthBiasUnits();
+            savedFactor = renderer.getAppliedDepthBiasFactor();
+            currentUnits = savedUnits;
+            currentFactor = savedFactor;
+            active = true;
+        }
+
+        void apply(boolean polygonOffset) {
+            float units = polygonOffset ? -10f : 0f;
+            float factor = polygonOffset ? -1f : 0f;
+            if (units != currentUnits || factor != currentFactor) {
+                Renderer.setDepthBias(units, factor);
+                currentUnits = units;
+                currentFactor = factor;
+            }
+        }
+
+        void end() {
+            if (!active) {
+                return;
+            }
+            active = false;
+            if (currentUnits != savedUnits || currentFactor != savedFactor) {
+                Renderer.setDepthBias(savedUnits, savedFactor);
+                currentUnits = savedUnits;
+                currentFactor = savedFactor;
+            }
         }
     }
 

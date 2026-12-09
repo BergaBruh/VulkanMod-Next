@@ -59,6 +59,8 @@ public final class ExternalTerrainRenderBridge {
 
     private static final Int2ReferenceOpenHashMap<VertexUpload> VERTEX_UPLOADS = new Int2ReferenceOpenHashMap<>();
     private static final Int2ReferenceOpenHashMap<IndexUpload> INDEX_UPLOADS = new Int2ReferenceOpenHashMap<>();
+    private static GlBuffer lastIndexGlBuffer;
+    private static IndexUpload lastIndexUpload;
     private static final DrawDiagnostics DIAGNOSTICS = new DrawDiagnostics();
     private static long dhSubmittedDraws;
 
@@ -97,12 +99,18 @@ public final class ExternalTerrainRenderBridge {
     private static long passCommandBuffer;
     private static long passCommandBufferEpoch = -1L;
     private static int passProgramId;
-    private static boolean passDhProgram;
+    private static long passProgramStateToken;
     private static boolean passClipDepthZeroToOne;
     private static boolean passBlendEnabled;
     private static long passFogCaptureGeneration = -1L;
     private static GraphicsPipeline passPipeline;
     private static RenderPass passRenderPass;
+    private static PipelineState passPipelineState;
+    private static boolean passBlendConstantsValid;
+    private static float passBlendR;
+    private static float passBlendG;
+    private static float passBlendB;
+    private static float passBlendA;
     private static VulkanImage passLightMap;
     private static VulkanImage passBlockAtlas;
     private static int passLightMapSourceUnit = -1;
@@ -111,6 +119,22 @@ public final class ExternalTerrainRenderBridge {
     private static VulkanImage passBlockAtlasSourceImage;
     private static final float[] PASS_MATRIX_SNAPSHOT = new float[16];
     private static boolean passMatrixFromGl;
+    private static GlProgram.UniformSlot passMatrixSlot;
+    private static long passMatrixWriteVersion = Long.MIN_VALUE;
+
+    private static int cachedUniformProgramId;
+    private static long cachedUniformStateToken;
+    private static int cachedUniformStorageRevision = -1;
+    private static boolean cachedIsDhProgram;
+    private static boolean cachedIsApplyPassProgram;
+    private static GlProgram.UniformSlot cachedCombinedMatrix;
+    private static GlProgram.UniformSlot cachedModelOffset;
+    private static GlProgram.UniformSlot cachedCameraPos;
+    private static GlProgram.UniformSlot cachedWorldYOffset;
+
+    static {
+        GlProgram.addLifecycleListener(ExternalTerrainRenderBridge::onProgramLifecycleChanged);
+    }
 
     private ExternalTerrainRenderBridge() {
     }
@@ -163,7 +187,7 @@ public final class ExternalTerrainRenderBridge {
 
         if (!RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
             record(DrawOutcome.NO_ACTIVE_LOD_ADAPTER,
-                    "owner=" + RenderPathOwnership.getPathOwner(RenderPath.LOD_TERRAIN));
+                    DEBUG_DRAW_ENABLED ? "owner=" + RenderPathOwnership.getPathOwner(RenderPath.LOD_TERRAIN) : "");
             return;
         }
 
@@ -181,15 +205,15 @@ public final class ExternalTerrainRenderBridge {
             return;
         }
 
-        int currentProgram = GlProgram.currentProgramId();
-        boolean dhProgram = (passCacheValid && currentProgram == passProgramId)
-                ? passDhProgram
-                : isDhProgram();
+        ensureProgramUniformCache();
+        int currentProgram = cachedUniformProgramId;
+        long currentProgramStateToken = cachedUniformStateToken;
+        boolean dhProgram = cachedIsDhProgram;
         if (hasPendingComposite()
                 && GlFramebuffer.getBoundId() == 0
                 && !dhProgram
-                && !hasRequiredUniforms(false)
-                && (isApplyPassProgram() || count <= 6)) {
+                && !hasRequiredUniformsFromCache(false)
+                && (cachedIsApplyPassProgram || count <= 6)) {
             compositePendingTarget();
             return;
         }
@@ -219,7 +243,7 @@ public final class ExternalTerrainRenderBridge {
                 return;
             }
             record(DrawOutcome.UNSUPPORTED_DH_VERTEX_LAYOUT,
-                    "vertexBytes=%d".formatted(vertexGlBuffer.getSize()));
+                    DEBUG_DRAW_ENABLED ? "vertexBytes=%d".formatted(vertexGlBuffer.getSize()) : "");
             return;
         }
 
@@ -273,21 +297,24 @@ public final class ExternalTerrainRenderBridge {
             return;
         }
 
-        float[] matrix = GlProgram.getWrittenFloatUniform("uCombinedMatrix");
-        float[] modelOffset = GlProgram.getWrittenFloatUniform("uModelOffset");
-        float[] cameraPos = dhProgram ? null : GlProgram.getWrittenFloatUniform("uCameraPos");
-        float[] worldYOffset = GlProgram.getWrittenFloatUniform("uWorldYOffset");
+        float[] matrix = cachedCombinedMatrix != null ? cachedCombinedMatrix.writtenFloats() : null;
+        float[] modelOffset = cachedModelOffset != null ? cachedModelOffset.writtenFloats() : null;
+        float[] cameraPos = (dhProgram || cachedCameraPos == null) ? null : cachedCameraPos.writtenFloats();
+        float[] worldYOffset = cachedWorldYOffset != null ? cachedWorldYOffset.writtenFloats() : null;
         if (!DistantHorizonsUniformContract.hasRequiredUniformValues(dhProgram, matrix, modelOffset, cameraPos, worldYOffset)) {
             record(DrawOutcome.UNSUPPORTED_UNIFORM_CONTRACT, "missing required LOD uniforms");
             return;
         }
 
         ensureResizeCallbackRegistered();
-        PipelineManager.ensureExternalLodPipeline();
         GraphicsPipeline pipeline = PipelineManager.getExternalLodPipeline();
         if (pipeline == null) {
-            record(DrawOutcome.MISSING_PIPELINE);
-            return;
+            PipelineManager.ensureExternalLodPipeline();
+            pipeline = PipelineManager.getExternalLodPipeline();
+            if (pipeline == null) {
+                record(DrawOutcome.MISSING_PIPELINE);
+                return;
+            }
         }
 
         int firstIndex = offsetBytes / indexType.size;
@@ -338,10 +365,11 @@ public final class ExternalTerrainRenderBridge {
                 && cmdHandle == passCommandBuffer
                 && cmdEpoch == passCommandBufferEpoch
                 && currentProgram == passProgramId
+                && currentProgramStateToken == passProgramStateToken
                 && clipDepthZeroToOne == passClipDepthZeroToOne
                 && blendEnabled == passBlendEnabled
                 && fogCaptureGeneration == passFogCaptureGeneration
-                && matrixMatchesPassSnapshot(matrix)
+                && matrixMatchesPassSnapshot(matrix, cachedCombinedMatrix)
                 && passLightMap != null
                 && passBlockAtlas != null
                 && VTextureSelector.getImage(SamplerTextureSlot.EXTERNAL_LOD_LIGHTMAP_SLOT) == passLightMap
@@ -364,7 +392,7 @@ public final class ExternalTerrainRenderBridge {
             boolean hasBlockAtlas = blockAtlas != null;
             VulkanImage atlasBinding = hasBlockAtlas ? blockAtlas : lightMap;
 
-            syncPassUniforms(matrix, clipDepthZeroToOne, hasBlockAtlas);
+            syncPassUniforms(matrix, cachedCombinedMatrix, clipDepthZeroToOne, hasBlockAtlas);
             if (VTextureSelector.getImage(SamplerTextureSlot.EXTERNAL_LOD_LIGHTMAP_SLOT) != lightMap) {
                 VTextureSelector.bindTexture(SamplerTextureSlot.EXTERNAL_LOD_LIGHTMAP_SLOT, lightMap);
             }
@@ -377,7 +405,7 @@ public final class ExternalTerrainRenderBridge {
             passCommandBuffer = cmdHandle;
             passCommandBufferEpoch = cmdEpoch;
             passProgramId = currentProgram;
-            passDhProgram = dhProgram;
+            passProgramStateToken = currentProgramStateToken;
             passClipDepthZeroToOne = clipDepthZeroToOne;
             passBlendEnabled = blendEnabled;
             passFogCaptureGeneration = fogCaptureGeneration;
@@ -389,6 +417,8 @@ public final class ExternalTerrainRenderBridge {
             passBlockAtlasSourceImage = blockAtlasSource;
             passPipeline = null;
             passRenderPass = null;
+            passPipelineState = null;
+            passBlendConstantsValid = false;
             passCacheValid = true;
         }
 
@@ -405,12 +435,15 @@ public final class ExternalTerrainRenderBridge {
 
         boolean clearBoundPipelineOnClose = directToMain || !hasIsolatedOffscreenFbo;
         int prevTopology = VRenderSystem.topology;
+        boolean topologyChanged = prevTopology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         int prevSrcAlpha = PipelineState.blendInfo.srcAlphaFactor;
         int prevDstAlpha = PipelineState.blendInfo.dstAlphaFactor;
         boolean blendAlphaOverridden = !directToMain && blendEnabled;
 
         try {
-            VRenderSystem.setPrimitiveTopologyGL(mode);
+            if (topologyChanged) {
+                VRenderSystem.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            }
             if (blendAlphaOverridden) {
                 PipelineState.blendInfo.srcAlphaFactor = VK_BLEND_FACTOR_ONE;
                 PipelineState.blendInfo.dstAlphaFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -462,7 +495,9 @@ public final class ExternalTerrainRenderBridge {
                             blendEnabled)
                     : "");
         } finally {
-            VRenderSystem.topology = prevTopology;
+            if (topologyChanged) {
+                VRenderSystem.topology = prevTopology;
+            }
             if (blendAlphaOverridden) {
                 PipelineState.blendInfo.srcAlphaFactor = prevSrcAlpha;
                 PipelineState.blendInfo.dstAlphaFactor = prevDstAlpha;
@@ -471,6 +506,8 @@ public final class ExternalTerrainRenderBridge {
                 renderer.restoreGraphicsPipeline(null);
                 passPipeline = null;
                 passRenderPass = null;
+                passPipelineState = null;
+                passBlendConstantsValid = false;
             }
         }
     }
@@ -479,17 +516,17 @@ public final class ExternalTerrainRenderBridge {
         if (!ExternalRenderPathSupport.shouldDrawExternalLodBridge()
                 || !RenderPathOwnership.isPathActive(RenderPath.LOD_TERRAIN)) {
             record(DrawOutcome.UNSUPPORTED_DRAW_ARRAYS,
-                    "mode=%d first=%d count=%d".formatted(mode, first, count));
+                    DEBUG_DRAW_ENABLED ? "mode=%d first=%d count=%d".formatted(mode, first, count) : "");
             return;
         }
 
         if (GlFramebuffer.getBoundId() != 0) {
             if (captureDhFogUniforms()) {
                 record(DrawOutcome.CAPTURED_DH_FOG_PASS,
-                        "mode=%d first=%d count=%d fbo=%d".formatted(mode, first, count, GlFramebuffer.getBoundId()));
+                        DEBUG_DRAW_ENABLED ? "mode=%d first=%d count=%d fbo=%d".formatted(mode, first, count, GlFramebuffer.getBoundId()) : "");
             } else {
                 record(DrawOutcome.SKIPPED_INTERNAL_POST_PASS,
-                        "mode=%d first=%d count=%d fbo=%d".formatted(mode, first, count, GlFramebuffer.getBoundId()));
+                        DEBUG_DRAW_ENABLED ? "mode=%d first=%d count=%d fbo=%d".formatted(mode, first, count, GlFramebuffer.getBoundId()) : "");
             }
             return;
         }
@@ -500,7 +537,7 @@ public final class ExternalTerrainRenderBridge {
         }
 
         record(DrawOutcome.UNSUPPORTED_DRAW_ARRAYS,
-                "mode=%d first=%d count=%d".formatted(mode, first, count));
+                DEBUG_DRAW_ENABLED ? "mode=%d first=%d count=%d".formatted(mode, first, count) : "");
     }
 
     public static void flushPendingCompositeIfNeeded() {
@@ -521,6 +558,13 @@ public final class ExternalTerrainRenderBridge {
         // reverse-Z DH passes (glClearDepth(0.0)) are not clobbered before their next clear.
     }
 
+    public static void onRenderPassEnded() {
+        passPipeline = null;
+        passRenderPass = null;
+        passPipelineState = null;
+        passBlendConstantsValid = false;
+    }
+
     public static void onFramebufferRenderPassRetired(GlFramebuffer framebuffer, RenderPass deadRenderPass) {
         if (framebuffer == null) {
             return;
@@ -536,6 +580,8 @@ public final class ExternalTerrainRenderBridge {
         if (deadRenderPass != null && deadRenderPass == passRenderPass) {
             passRenderPass = null;
             passPipeline = null;
+            passPipelineState = null;
+            passBlendConstantsValid = false;
         }
         if (wasTracked && deadRenderPass != null) {
             PipelineManager.evictExternalLodRenderPass(deadRenderPass);
@@ -564,11 +610,18 @@ public final class ExternalTerrainRenderBridge {
     public static void onBufferDeleted(int id) {
         VertexUpload vertexUpload = VERTEX_UPLOADS.remove(id);
         if (vertexUpload != null) {
+            if (vertexUpload.owner != null) {
+                vertexUpload.owner.setExternalLodVertexUpload(null);
+            }
             vertexUpload.buffer.freeBuffer();
         }
 
         IndexUpload indexUpload = INDEX_UPLOADS.remove(id);
         if (indexUpload != null) {
+            if (lastIndexUpload == indexUpload || (lastIndexGlBuffer != null && lastIndexGlBuffer.getId() == id)) {
+                lastIndexGlBuffer = null;
+                lastIndexUpload = null;
+            }
             indexUpload.buffer.freeBuffer();
         }
     }
@@ -576,6 +629,9 @@ public final class ExternalTerrainRenderBridge {
     public static void clearBuffers() {
         for (VertexUpload upload : VERTEX_UPLOADS.values()) {
             if (upload != null) {
+                if (upload.owner != null) {
+                    upload.owner.setExternalLodVertexUpload(null);
+                }
                 upload.buffer.freeBuffer();
             }
         }
@@ -587,9 +643,12 @@ public final class ExternalTerrainRenderBridge {
             }
         }
         INDEX_UPLOADS.clear();
+        lastIndexGlBuffer = null;
+        lastIndexUpload = null;
 
         clearDirtyDhTarget();
         invalidatePassCache();
+        invalidateProgramUniformCache();
         VTextureSelector.bindTexture(SamplerTextureSlot.EXTERNAL_LOD_LIGHTMAP_SLOT, null);
         VTextureSelector.bindTexture(SamplerTextureSlot.EXTERNAL_LOD_ATLAS_SLOT, null);
         trackedDhFramebuffer = null;
@@ -602,11 +661,76 @@ public final class ExternalTerrainRenderBridge {
         FALLBACK_TARGET.dispose();
     }
 
+    private static void onProgramLifecycleChanged(int program) {
+        if (program == cachedUniformProgramId) {
+            invalidateProgramUniformCache();
+        }
+        if (program == passProgramId) {
+            invalidatePassCache();
+        }
+    }
+
+    private static void invalidateProgramUniformCache() {
+        cachedUniformProgramId = 0;
+        cachedUniformStateToken = 0L;
+        cachedUniformStorageRevision = -1;
+        cachedIsDhProgram = false;
+        cachedIsApplyPassProgram = false;
+        cachedCombinedMatrix = null;
+        cachedModelOffset = null;
+        cachedCameraPos = null;
+        cachedWorldYOffset = null;
+    }
+
+    private static void ensureProgramUniformCache() {
+        int currentProgram = GlProgram.currentProgramId();
+        long stateToken = GlProgram.currentProgramStateToken();
+        int storageRevision = GlProgram.currentProgramStorageRevision();
+        if (currentProgram == cachedUniformProgramId
+                && stateToken == cachedUniformStateToken
+                && storageRevision == cachedUniformStorageRevision) {
+            return;
+        }
+        refreshProgramUniformCache(currentProgram, stateToken, storageRevision);
+    }
+
+    private static void refreshProgramUniformCache(int programId, long stateToken, int storageRevision) {
+        cachedUniformProgramId = programId;
+        cachedUniformStateToken = stateToken;
+        cachedUniformStorageRevision = storageRevision;
+        if (programId == 0 || stateToken == 0L) {
+            cachedIsDhProgram = false;
+            cachedIsApplyPassProgram = false;
+            cachedCombinedMatrix = null;
+            cachedModelOffset = null;
+            cachedCameraPos = null;
+            cachedWorldYOffset = null;
+            return;
+        }
+        cachedIsDhProgram = hasDeclaredOrWrittenUniform("uWhiteWorld")
+                || hasDeclaredOrWrittenUniform("uIsWhiteWorld")
+                || hasDeclaredOrWrittenUniform("uDitherDhRendering");
+        cachedIsApplyPassProgram = hasDeclaredOrWrittenUniform("uColorTexture")
+                || hasDeclaredOrWrittenUniform("uDhColorTexture")
+                || hasDeclaredOrWrittenUniform("gColorTexture")
+                || hasDeclaredOrWrittenUniform("uCopyTexture")
+                || hasDeclaredOrWrittenUniform("uSourceColorTexture");
+        cachedCombinedMatrix = GlProgram.resolveCurrentUniformSlot("uCombinedMatrix");
+        cachedModelOffset = GlProgram.resolveCurrentUniformSlot("uModelOffset");
+        cachedCameraPos = GlProgram.resolveCurrentUniformSlot("uCameraPos");
+        cachedWorldYOffset = GlProgram.resolveCurrentUniformSlot("uWorldYOffset");
+    }
+
     private static void invalidatePassCache() {
         passCacheValid = false;
         passCommandBufferEpoch = -1L;
+        passProgramStateToken = 0L;
+        passMatrixSlot = null;
+        passMatrixWriteVersion = Long.MIN_VALUE;
         passPipeline = null;
         passRenderPass = null;
+        passPipelineState = null;
+        passBlendConstantsValid = false;
         passLightMap = null;
         passBlockAtlas = null;
         passLightMapSourceUnit = -1;
@@ -636,22 +760,60 @@ public final class ExternalTerrainRenderBridge {
                                       VertexBuffer vertexBuffer, IndexBuffer indexBuffer,
                                       int indexCount, long indexByteOffset, boolean forceUboUpload) {
         RenderPass activePass = renderer.getBoundRenderPass();
+        long cmdEpoch = renderer.getCommandBufferEpoch();
         if (activePass != null) {
-            renderer.bindGraphicsPipeline(pipeline, PipelineState.getCurrentPipelineState(activePass));
+            PipelineState currentState = PipelineState.getCurrentPipelineState(activePass);
+            float blendR = VRenderSystem.blendColor.get(0);
+            float blendG = VRenderSystem.blendColor.get(1);
+            float blendB = VRenderSystem.blendColor.get(2);
+            float blendA = VRenderSystem.blendColor.get(3);
+            boolean pipelineAlreadyBound = !forceUboUpload
+                    && passPipeline == pipeline
+                    && passRenderPass == activePass
+                    && passPipelineState == currentState
+                    && passBlendConstantsValid
+                    && blendR == passBlendR
+                    && blendG == passBlendG
+                    && blendB == passBlendB
+                    && blendA == passBlendA
+                    && !currentState.stencilTestEnabled()
+                    && cmdEpoch == passCommandBufferEpoch
+                    && renderer.getBoundPipeline() == pipeline
+                    && renderer.getBoundDescriptorPipeline() == pipeline;
+            if (!pipelineAlreadyBound) {
+                renderer.bindGraphicsPipeline(pipeline, currentState);
+                passPipelineState = currentState;
+                passBlendR = blendR;
+                passBlendG = blendG;
+                passBlendB = blendB;
+                passBlendA = blendA;
+                passBlendConstantsValid = true;
+                if (forceUboUpload
+                        || renderer.getBoundDescriptorPipeline() != pipeline
+                        || cmdEpoch != passCommandBufferEpoch
+                        || passPipeline != pipeline
+                        || passRenderPass != activePass) {
+                    renderer.uploadAndBindUBOs(pipeline);
+                    passPipeline = pipeline;
+                    passRenderPass = activePass;
+                    passCommandBufferEpoch = cmdEpoch;
+                }
+            }
         } else {
             renderer.bindGraphicsPipeline(pipeline);
             activePass = renderer.getBoundRenderPass();
-        }
-        long cmdEpoch = renderer.getCommandBufferEpoch();
-        if (forceUboUpload
-                || renderer.getBoundDescriptorPipeline() != pipeline
-                || cmdEpoch != passCommandBufferEpoch
-                || passPipeline != pipeline
-                || passRenderPass != activePass) {
-            renderer.uploadAndBindUBOs(pipeline);
-            passPipeline = pipeline;
-            passRenderPass = activePass;
-            passCommandBufferEpoch = cmdEpoch;
+            passPipelineState = null;
+            passBlendConstantsValid = false;
+            if (forceUboUpload
+                    || renderer.getBoundDescriptorPipeline() != pipeline
+                    || cmdEpoch != passCommandBufferEpoch
+                    || passPipeline != pipeline
+                    || passRenderPass != activePass) {
+                renderer.uploadAndBindUBOs(pipeline);
+                passPipeline = pipeline;
+                passRenderPass = activePass;
+                passCommandBufferEpoch = cmdEpoch;
+            }
         }
         renderer.pushConstants(pipeline);
         if (indexByteOffset == 0L) {
@@ -712,6 +874,8 @@ public final class ExternalTerrainRenderBridge {
             submitLodDraw(renderer, activePipeline, vertexBuffer, indexBuffer, indexCount, indexByteOffset, true);
             passPipeline = null;
             passRenderPass = null;
+            passPipelineState = null;
+            passBlendConstantsValid = false;
             dirtyFallbackTarget = true;
             clearDirtyDhTarget();
             return true;
@@ -761,6 +925,8 @@ public final class ExternalTerrainRenderBridge {
         dirtyFallbackTarget = false;
         passPipeline = null;
         passRenderPass = null;
+        passPipelineState = null;
+        passBlendConstantsValid = false;
 
         if (sourceColor == null && useFallback) {
             sourceColor = FALLBACK_TARGET.colorImage;
@@ -1047,8 +1213,15 @@ public final class ExternalTerrainRenderBridge {
     }
 
     private static VertexBuffer getOrUploadVertexBuffer(GlBuffer glBuffer, int vertexCount) {
+        int version = glBuffer.getVersion();
+        Object cached = glBuffer.getExternalLodVertexUpload();
+        if (cached instanceof VertexUpload fastUpload && fastUpload.version == version) {
+            return fastUpload.buffer;
+        }
+
         VertexUpload upload = VERTEX_UPLOADS.get(glBuffer.getId());
-        if (upload != null && upload.version == glBuffer.getVersion()) {
+        if (upload != null && upload.version == version) {
+            glBuffer.setExternalLodVertexUpload(upload);
             return upload.buffer;
         }
 
@@ -1060,7 +1233,9 @@ public final class ExternalTerrainRenderBridge {
         int allocBytes = Math.max(glBuffer.getSize(), uploadBytes);
         ByteBuffer data = glBuffer.copyData();
         VertexBuffer vertexBuffer = createAndUploadVertexBuffer(allocBytes, vertexCount, uploadBytes, data);
-        VERTEX_UPLOADS.put(glBuffer.getId(), new VertexUpload(vertexBuffer, glBuffer.getVersion()));
+        VertexUpload created = new VertexUpload(glBuffer, vertexBuffer, version);
+        VERTEX_UPLOADS.put(glBuffer.getId(), created);
+        glBuffer.setExternalLodVertexUpload(created);
         return vertexBuffer;
     }
 
@@ -1081,12 +1256,15 @@ public final class ExternalTerrainRenderBridge {
     }
 
     private static IndexUpload getOrUploadFullIndexBuffer(GlBuffer glBuffer, IndexBuffer.IndexType indexType, int minIndexCount) {
-        IndexUpload upload = INDEX_UPLOADS.get(glBuffer.getId());
+        int version = glBuffer.getVersion();
+        IndexUpload upload = (glBuffer == lastIndexGlBuffer) ? lastIndexUpload : INDEX_UPLOADS.get(glBuffer.getId());
         if (upload != null
-                && upload.version == glBuffer.getVersion()
+                && upload.version == version
                 && upload.type == indexType
                 && upload.prefixMax != null
                 && minIndexCount <= upload.prefixMax.length) {
+            lastIndexGlBuffer = glBuffer;
+            lastIndexUpload = upload;
             return upload;
         }
 
@@ -1107,8 +1285,10 @@ public final class ExternalTerrainRenderBridge {
         fullSlice.limit(fullSlice.position() + totalBytes);
         IndexBuffer indexBuffer = createAndUploadIndexBuffer(totalBytes, indexType, fullSlice);
 
-        IndexUpload created = new IndexUpload(indexBuffer, glBuffer.getVersion(), indexType, prefixMax);
+        IndexUpload created = new IndexUpload(indexBuffer, version, indexType, prefixMax);
         INDEX_UPLOADS.put(glBuffer.getId(), created);
+        lastIndexGlBuffer = glBuffer;
+        lastIndexUpload = created;
         return created;
     }
 
@@ -1159,6 +1339,21 @@ public final class ExternalTerrainRenderBridge {
         return prefixMax;
     }
 
+    private static boolean matrixMatchesPassSnapshot(float[] matrix, GlProgram.UniformSlot matrixSlot) {
+        if (passMatrixFromGl && matrixSlot != null && matrixSlot == passMatrixSlot
+                && matrixSlot.writeVersion() == passMatrixWriteVersion) {
+            return true;
+        }
+        if (matrixMatchesPassSnapshot(matrix)) {
+            if (matrixSlot != null) {
+                passMatrixSlot = matrixSlot;
+                passMatrixWriteVersion = matrixSlot.writeVersion();
+            }
+            return true;
+        }
+        return false;
+    }
+
     private static boolean matrixMatchesPassSnapshot(float[] matrix) {
         boolean fromGl = matrix != null && matrix.length >= 16;
         if (fromGl != passMatrixFromGl) {
@@ -1175,12 +1370,15 @@ public final class ExternalTerrainRenderBridge {
         return true;
     }
 
-    private static void syncPassUniforms(float[] matrix, boolean clipDepthZeroToOne, boolean hasBlockAtlas) {
+    private static void syncPassUniforms(float[] matrix, GlProgram.UniformSlot matrixSlot,
+                                         boolean clipDepthZeroToOne, boolean hasBlockAtlas) {
         if (matrix != null && matrix.length >= 16) {
             COMBINED_MATRIX_FLOAT_VIEW.position(0);
             COMBINED_MATRIX_FLOAT_VIEW.put(matrix, 0, 16);
             System.arraycopy(matrix, 0, PASS_MATRIX_SNAPSHOT, 0, 16);
             passMatrixFromGl = true;
+            passMatrixSlot = matrixSlot;
+            passMatrixWriteVersion = matrixSlot != null ? matrixSlot.writeVersion() : Long.MIN_VALUE;
         } else {
             ByteBuffer src = VRenderSystem.getMVP().buffer.duplicate();
             src.position(0);
@@ -1189,6 +1387,8 @@ public final class ExternalTerrainRenderBridge {
             COMBINED_MATRIX.buffer.put(src);
             COMBINED_MATRIX.buffer.position(0);
             passMatrixFromGl = false;
+            passMatrixSlot = null;
+            passMatrixWriteVersion = Long.MIN_VALUE;
         }
 
         boolean isWhiteWorld = getBooleanUniform("uIsWhiteWorld", "uWhiteWorld");
@@ -1667,26 +1867,27 @@ public final class ExternalTerrainRenderBridge {
         return indices.hasRemaining() ? -1 : maxIndex;
     }
 
-    static boolean hasRequiredUniforms(boolean dhProgram) {
+    private static boolean hasRequiredUniformsFromCache(boolean dhProgram) {
         return DistantHorizonsUniformContract.hasRequiredUniformValues(dhProgram,
-                GlProgram.getWrittenFloatUniform("uCombinedMatrix"),
-                GlProgram.getWrittenFloatUniform("uModelOffset"),
-                GlProgram.getWrittenFloatUniform("uCameraPos"),
-                GlProgram.getWrittenFloatUniform("uWorldYOffset"));
+                cachedCombinedMatrix != null ? cachedCombinedMatrix.writtenFloats() : null,
+                cachedModelOffset != null ? cachedModelOffset.writtenFloats() : null,
+                (dhProgram || cachedCameraPos == null) ? null : cachedCameraPos.writtenFloats(),
+                cachedWorldYOffset != null ? cachedWorldYOffset.writtenFloats() : null);
+    }
+
+    static boolean hasRequiredUniforms(boolean dhProgram) {
+        ensureProgramUniformCache();
+        return hasRequiredUniformsFromCache(dhProgram);
     }
 
     static boolean isDhProgram() {
-        return hasDeclaredOrWrittenUniform("uWhiteWorld")
-                || hasDeclaredOrWrittenUniform("uIsWhiteWorld")
-                || hasDeclaredOrWrittenUniform("uDitherDhRendering");
+        ensureProgramUniformCache();
+        return cachedIsDhProgram;
     }
 
     static boolean isApplyPassProgram() {
-        return hasDeclaredOrWrittenUniform("uColorTexture")
-                || hasDeclaredOrWrittenUniform("uDhColorTexture")
-                || hasDeclaredOrWrittenUniform("gColorTexture")
-                || hasDeclaredOrWrittenUniform("uCopyTexture")
-                || hasDeclaredOrWrittenUniform("uSourceColorTexture");
+        ensureProgramUniformCache();
+        return cachedIsApplyPassProgram;
     }
 
     private static boolean hasDeclaredOrWrittenUniform(String name) {
@@ -2090,7 +2291,7 @@ public final class ExternalTerrainRenderBridge {
         }
     }
 
-    private record VertexUpload(VertexBuffer buffer, int version) {
+    private record VertexUpload(GlBuffer owner, VertexBuffer buffer, int version) {
     }
 
     record IndexUpload(IndexBuffer buffer, int version, IndexBuffer.IndexType type, int[] prefixMax) {

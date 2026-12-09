@@ -141,7 +141,11 @@ public class MinecraftMixin {
 
     @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;tick()V"))
     private void guardClientTick(Minecraft instance) {
-        ExternalClientFaultBoundary.runClientTick(instance);
+        try {
+            ExternalClientFaultBoundary.runClientTick(instance);
+        } finally {
+            SpriteUtil.setDoUpload(true);
+        }
     }
 
     @Inject(method = "close", at = @At(value = "HEAD"))

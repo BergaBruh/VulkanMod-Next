@@ -1,13 +1,17 @@
 package net.vulkanmod.vulkan.shader.layout;
 
+import net.vulkanmod.compat.sable.render.SublevelRenderScope;
 import net.vulkanmod.vulkan.shader.Uniforms;
 import net.vulkanmod.vulkan.util.MappedBuffer;
+import net.vulkanmod.vulkan.util.VUtil;
 import org.lwjgl.system.MemoryUtil;
 
 import java.util.function.Supplier;
 
 public class Uniform {
     protected Supplier<MappedBuffer> values;
+    private long directSrcPtr;
+    private boolean directRequiresUnscoped;
     private static final int[] ZERO_DEFAULT = new int[0];
     private int[] defaultWords;
 
@@ -31,11 +35,21 @@ public class Uniform {
 
             default -> null;
         };
+        Uniforms.DirectBufferBinding binding = Uniforms.getDirectBufferBinding(info.name, this.values);
+        if (binding != null) {
+            this.directSrcPtr = binding.ptr();
+            this.directRequiresUnscoped = binding.requiresUnscoped();
+        } else {
+            this.directSrcPtr = 0L;
+            this.directRequiresUnscoped = false;
+        }
     }
 
     public void setSupplier(Supplier<MappedBuffer> supplier) {
         clearDefault();
         this.values = supplier;
+        this.directSrcPtr = 0L;
+        this.directRequiresUnscoped = false;
     }
 
     public boolean hasSupplier() {
@@ -89,9 +103,14 @@ public class Uniform {
 
     void update(long ptr) {
         if (writeDefault(ptr)) return;
+        long srcPtr = this.directSrcPtr;
+        if (srcPtr != 0L && (!this.directRequiresUnscoped || !SublevelRenderScope.isActive())) {
+            VUtil.UNSAFE.copyMemory(srcPtr, ptr + this.offset, this.size);
+            return;
+        }
         MappedBuffer src = values.get();
 
-        MemoryUtil.memCopy(src.ptr, ptr + this.offset, this.size);
+        VUtil.UNSAFE.copyMemory(src.ptr, ptr + this.offset, this.size);
     }
 
     public static Uniform createField(Info info) {

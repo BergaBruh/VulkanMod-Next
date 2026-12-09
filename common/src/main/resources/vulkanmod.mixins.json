@@ -124,6 +124,8 @@
 
     "compatibility.PostChainM",
     "compatibility.PostPassM",
+    "compatibility.dh.DhLwjgl3ServiceMixin",
+    "compatibility.dh.DhGlStateMixin",
     "compatibility.sable.VanillaSubLevelRenderDispatcherMixin",
     "compatibility.sable.VeilSamplerObjectMixin",
     "compatibility.sable.VeilMultiBindLegacySamplerMixin",
@@ -139,6 +141,7 @@
 
     "render.block.BakedQuadM",
 
+    "optimization.SimpleBakedModelBuilderMixin",
     "optimization.StateHolderMixin",
     "optimization.HolderReferenceMixin",
     "voxel.VoxelShapeMixin"

@@ -1,7 +1,6 @@
 package net.vulkanmod.vulkan;
 
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
-import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.client.Minecraft;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.compat.observer.GuiRenderTrace;
@@ -39,7 +38,6 @@ import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.List;
-import java.util.Set;
 import java.util.Objects;
 import java.util.function.Supplier;
 
@@ -60,6 +58,17 @@ public class Renderer {
     private static volatile boolean swapChainUpdate = false;
     public static boolean skipRendering = false;
     private static boolean scissorEnabled = false;
+    private static long descriptorEpoch = 1L;
+
+    public static long getDescriptorEpoch() {
+        return descriptorEpoch;
+    }
+
+    private static void advanceDescriptorEpoch() {
+        if (++descriptorEpoch == 0L) {
+            descriptorEpoch = 1L;
+        }
+    }
 
     public static void initRenderer() {
         INSTANCE = new Renderer();
@@ -82,9 +91,11 @@ public class Renderer {
         return imageIndex;
     }
 
-    private final Set<Pipeline> usedPipelines = new ObjectOpenHashSet<>();
+    private final ObjectArrayList<Pipeline> usedPipelines = new ObjectArrayList<>(32);
     private Pipeline boundPipeline;
     private long boundPipelineHandle;
+
+    private static final long BLEND_COLOR_ADDR = MemoryUtil.memAddress(VRenderSystem.blendColor);
 
     private final float[] appliedBlendConstants = new float[4];
     private boolean blendConstantsApplied;
@@ -786,19 +797,37 @@ public class Renderer {
     }
 
     public void addUsedPipeline(Pipeline pipeline) {
-        usedPipelines.add(pipeline);
+        if (pipeline.markUsedInFrame()) {
+            usedPipelines.add(pipeline);
+        }
     }
 
     public void removeUsedPipeline(Pipeline pipeline) {
-        usedPipelines.remove(pipeline);
+        if (pipeline.isUsedInFrame()) {
+            pipeline.clearUsedInFrame();
+            int idx = usedPipelines.indexOf(pipeline);
+            if (idx >= 0) {
+                int last = usedPipelines.size() - 1;
+                if (idx != last) {
+                    usedPipelines.set(idx, usedPipelines.get(last));
+                }
+                usedPipelines.remove(last);
+            }
+        }
     }
 
     private void resetDescriptors() {
-        for (Pipeline pipeline : usedPipelines) {
-            pipeline.resetDescriptorPool(currentFrame);
+        advanceDescriptorEpoch();
+        int size = usedPipelines.size();
+        if (size > 0) {
+            for (int i = 0; i < size; i++) {
+                Pipeline pipeline = usedPipelines.get(i);
+                pipeline.clearUsedInFrame();
+                pipeline.resetDescriptorPool(currentFrame);
+            }
+            usedPipelines.clear();
         }
 
-        usedPipelines.clear();
         boundPipeline = null;
         boundPipelineHandle = 0;
         boundDescriptorPipeline = null;
@@ -829,6 +858,7 @@ public class Renderer {
         UploadManager.INSTANCE.submitUploads();
         Synchronization.INSTANCE.waitFences();
         Vulkan.waitIdle();
+        advanceDescriptorEpoch();
 
         commandBuffers.forEach(commandBuffer -> vkResetCommandBuffer(commandBuffer, 0));
 
@@ -875,6 +905,7 @@ public class Renderer {
     }
 
     public void cleanUpResources() {
+        advanceDescriptorEpoch();
         if (this.resizeClears != null) this.resizeClears.clear();
         this.mainPass.cleanUp();
 
@@ -946,10 +977,10 @@ public class Renderer {
             addUsedPipeline(pipeline);
         }
 
-        float blendR = VRenderSystem.blendColor.get(0);
-        float blendG = VRenderSystem.blendColor.get(1);
-        float blendB = VRenderSystem.blendColor.get(2);
-        float blendA = VRenderSystem.blendColor.get(3);
+        float blendR = VUtil.UNSAFE.getFloat(BLEND_COLOR_ADDR);
+        float blendG = VUtil.UNSAFE.getFloat(BLEND_COLOR_ADDR + 4L);
+        float blendB = VUtil.UNSAFE.getFloat(BLEND_COLOR_ADDR + 8L);
+        float blendA = VUtil.UNSAFE.getFloat(BLEND_COLOR_ADDR + 12L);
         if (!blendConstantsApplied
                 || blendR != appliedBlendConstants[0]
                 || blendG != appliedBlendConstants[1]

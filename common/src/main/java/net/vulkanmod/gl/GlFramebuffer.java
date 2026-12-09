@@ -47,6 +47,7 @@ public class GlFramebuffer {
         drawTargetDirty = false;
         drawViewportPending = false;
         drawViewportRevision = 0;
+        ExternalTerrainRenderBridge.onRenderPassEnded();
     }
 
 
@@ -125,6 +126,15 @@ public class GlFramebuffer {
         }
 
         RenderPass boundPass = renderer.getBoundRenderPass();
+        if (draw != null) {
+            if (draw.framebuffer != null && draw.renderPass != null
+                    && boundPass == draw.renderPass
+                    && !drawTargetDirty && !drawViewportPending) {
+                return;
+            }
+        } else if (boundPass != null && !drawTargetDirty && !ownsRenderPass(boundPass)) {
+            return;
+        }
 
         if (draw == null) {
             if (boundPass != null) {
@@ -240,7 +250,7 @@ public class GlFramebuffer {
     }
 
     private static boolean ownsRenderPass(RenderPass pass) {
-        return pass != null && ownedRenderPasses.contains(pass);
+        return pass != null && !ownedRenderPasses.isEmpty() && ownedRenderPasses.contains(pass);
     }
 
     private static void applyPendingViewport() {
@@ -315,8 +325,16 @@ public class GlFramebuffer {
 
     public static void bindFramebuffer(int target, int id) {
         if (target == GL30.GL_FRAMEBUFFER) {
-            bindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, id);
-            bindFramebuffer(GL30.GL_READ_FRAMEBUFFER, id);
+            if (id == 0) {
+                bindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+                boundReadFramebuffer = null;
+                boundReadId = 0;
+                return;
+            }
+            GlFramebuffer glFramebuffer = lookupOrCreateFramebuffer(id);
+            boundReadFramebuffer = glFramebuffer;
+            boundReadId = id;
+            bindDrawFramebufferObject(id, glFramebuffer);
             return;
         }
 
@@ -369,17 +387,7 @@ public class GlFramebuffer {
             return;
         }
 
-        GlFramebuffer glFramebuffer = map.get(id);
-
-        if (glFramebuffer == null) {
-
-            GlEmulationLog.warnOnce("framebuffer.bind.ungenerated",
-                    "glBindFramebuffer with ungenerated name; creating it on demand");
-            glFramebuffer = new GlFramebuffer(id);
-            map.put(id, glFramebuffer);
-            if (id >= ID_COUNTER)
-                ID_COUNTER = id + 1;
-        }
+        GlFramebuffer glFramebuffer = lookupOrCreateFramebuffer(id);
 
         if (target == GL30.GL_READ_FRAMEBUFFER) {
             boundReadFramebuffer = glFramebuffer;
@@ -387,10 +395,33 @@ public class GlFramebuffer {
             return;
         }
 
+        bindDrawFramebufferObject(id, glFramebuffer);
+    }
+
+    private static GlFramebuffer lookupOrCreateFramebuffer(int id) {
+        if (boundDrawId == id && boundDrawFramebuffer != null) {
+            return boundDrawFramebuffer;
+        }
+        if (boundReadId == id && boundReadFramebuffer != null) {
+            return boundReadFramebuffer;
+        }
+        GlFramebuffer glFramebuffer = map.get(id);
+        if (glFramebuffer == null) {
+            GlEmulationLog.warnOnce("framebuffer.bind.ungenerated",
+                    "glBindFramebuffer with ungenerated name; creating it on demand");
+            glFramebuffer = new GlFramebuffer(id);
+            map.put(id, glFramebuffer);
+            if (id >= ID_COUNTER)
+                ID_COUNTER = id + 1;
+        }
+        return glFramebuffer;
+    }
+
+    private static void bindDrawFramebufferObject(int id, GlFramebuffer glFramebuffer) {
         Renderer renderer = Renderer.getInstance();
         if (renderer != null && Renderer.isRecording() && !Renderer.skipRendering) {
             RenderPass activePass = renderer.getBoundRenderPass();
-            if (activePass != null && ownsRenderPass(activePass) && activePass != glFramebuffer.renderPass) {
+            if (activePass != null && activePass != glFramebuffer.renderPass && ownsRenderPass(activePass)) {
                 endRenderPassPreservingBindings(renderer);
             }
         }
@@ -1321,8 +1352,7 @@ public class GlFramebuffer {
         try {
             renderer.endRenderPass();
         } finally {
-
-
+            ExternalTerrainRenderBridge.onRenderPassEnded();
             bindings.restore();
             Renderer.setViewportScale(logicalWidth, logicalHeight);
         }

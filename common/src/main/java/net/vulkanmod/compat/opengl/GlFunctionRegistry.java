@@ -58,7 +58,29 @@ import static net.vulkanmod.compat.opengl.GlTrampolines.retP;
 public final class GlFunctionRegistry {
     private static final int DIAGNOSTIC_KEY_LIMIT = 256;
 
-    private record Spec(String shape, GlTrampolines.Handler handler) {
+    private record Spec(String shape, GlTrampolines.Handler handler,
+                        GlTrampolines.DirectCallbackFactory directFactory, boolean noop) {
+        static Spec handler(String shape, GlTrampolines.Handler handler) {
+            return new Spec(shape, handler, null, false);
+        }
+
+        static Spec direct(String shape, GlTrampolines.DirectCallbackFactory factory) {
+            return new Spec(shape, null, factory, false);
+        }
+
+        static Spec noop(String shape) {
+            return new Spec(shape, null, null, true);
+        }
+
+        long create(String name) {
+            if (noop) {
+                return GlTrampolines.createNoop(name, shape);
+            }
+            if (directFactory != null) {
+                return GlTrampolines.createDirect(name, shape, directFactory);
+            }
+            return GlTrampolines.create(name, shape, handler);
+        }
     }
 
     private static final Map<String, Spec> SPECS = new LinkedHashMap<>();
@@ -84,7 +106,6 @@ public final class GlFunctionRegistry {
     private static final Set<Integer> INTEL_PERF_QUERIES = ConcurrentHashMap.newKeySet();
     private static final Set<Integer> LEGACY_DISPLAY_LISTS = ConcurrentHashMap.newKeySet();
 
-    private static final int[] VIEWPORT = new int[4];
     private static int nextArbObjectHandle = 0x10000000;
     private static int nextArbVertexProgramId = 1;
     private static int nextExtSemaphoreId = 1;
@@ -162,7 +183,7 @@ public final class GlFunctionRegistry {
             return cached;
         }
 
-        long address = GlTrampolines.create(name, spec.shape(), spec.handler());
+        long address = spec.create(name);
         ADDRESSES.put(name, address);
         return address;
     }
@@ -219,12 +240,16 @@ public final class GlFunctionRegistry {
     }
 
     private static void fn(String name, String shape, GlTrampolines.Handler handler) {
-        SPECS.put(name, new Spec(shape, handler));
+        SPECS.put(name, Spec.handler(shape, handler));
+    }
+
+    private static void direct(String name, String shape, GlTrampolines.DirectCallbackFactory factory) {
+        SPECS.put(name, Spec.direct(shape, factory));
     }
 
     private static void stub(String... names) {
         for (String name : names) {
-            SPECS.put(name, new Spec("L:", (ret, args) -> {
+            SPECS.put(name, Spec.handler("L:", (ret, args) -> {
                 if (addDiagnosticKey(REPORTED_STUBS, name)) {
                     GlTrampolines.logWarn("Stubbed GL function called: {} (no-op, returns 0)", name);
                 }
@@ -234,8 +259,7 @@ public final class GlFunctionRegistry {
     }
 
     private static void noop(String name, String shape) {
-        fn(name, shape, (ret, args) -> {
-        });
+        SPECS.put(name, Spec.noop(shape));
     }
 
     private static boolean addDiagnosticKey(Set<String> destination, String key) {
@@ -524,42 +548,15 @@ public final class GlFunctionRegistry {
     }
 
     private static void ensureViewport() {
-        if (Renderer.isViewportInitialized()) {
-            for (int i = 0; i < 4; i++) {
-                VIEWPORT[i] = Renderer.getGlViewport(i);
-            }
-            return;
-        }
-        if (VIEWPORT[2] == 0 || VIEWPORT[3] == 0) {
-            try {
-                var window = Minecraft.getInstance().getWindow();
-                VIEWPORT[0] = 0;
-                VIEWPORT[1] = 0;
-                VIEWPORT[2] = window.getWidth();
-                VIEWPORT[3] = window.getHeight();
-            } catch (Throwable ignored) {
-            }
-        }
+        GlDirectDispatch.ensureViewport();
     }
 
     private static int integerValue(int pname, int index) {
-        return switch (pname) {
-            case GL_MAJOR_VERSION -> 3;
-            case GL_MINOR_VERSION -> 3;
-            case GL_NUM_EXTENSIONS -> 0;
-            case GL_CONTEXT_PROFILE_MASK -> 1;
-            case GL_CONTEXT_FLAGS -> 0;
-            default -> GlPixelStore.isPixelStoreParameter(pname)
-                    ? GlPixelStore.getInteger(pname)
-                    : GlIntegerState.getInteger(pname, index);
-        };
+        return GlDirectDispatch.integerValue(pname, index);
     }
 
     private static int componentCount(int pname) {
-        return switch (pname) {
-            case GL_MAJOR_VERSION, GL_MINOR_VERSION, GL_NUM_EXTENSIONS, GL_CONTEXT_PROFILE_MASK, GL_CONTEXT_FLAGS -> 1;
-            default -> GlPixelStore.isPixelStoreParameter(pname) ? 1 : GlIntegerState.getComponentCount(pname);
-        };
+        return GlDirectDispatch.componentCount(pname);
     }
 
     private static long glStringAddress(int name) {
@@ -890,52 +887,76 @@ public final class GlFunctionRegistry {
     }
 
     private static void registerGetters() {
-        fn("glGetError", "I:", (ret, args) -> retI(ret, 0));
+        direct("glGetError", "I:", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                retI(ret, 0);
+            }
+        });
         fn("glGetString", "P:i", (ret, args) -> retP(ret, glStringAddress(argI(args, 0))));
         fn("glGetStringi", "P:ii", (ret, args) -> retP(ret, pinnedString("")));
 
-        fn("glGetIntegerv", "V:ip", (ret, args) -> {
-            int pname = argI(args, 0);
-            long params = argP(args, 1);
-            if (params == 0) {
-                return;
-            }
-            if (pname == GL_VIEWPORT) {
-                ensureViewport();
-                for (int i = 0; i < 4; i++) {
-                    MemoryUtil.memPutInt(params + 4L * i, VIEWPORT[i]);
+        direct("glGetIntegerv", "V:ip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    int pname = argI(args, 0);
+                    long params = argP(args, 1);
+                    if (params == 0) {
+                        return;
+                    }
+                    if (pname == GL_VIEWPORT) {
+                        GlDirectDispatch.ensureViewport();
+                        MemoryUtil.memPutInt(params, GlDirectDispatch.viewportComponent(0));
+                        MemoryUtil.memPutInt(params + 4L, GlDirectDispatch.viewportComponent(1));
+                        MemoryUtil.memPutInt(params + 8L, GlDirectDispatch.viewportComponent(2));
+                        MemoryUtil.memPutInt(params + 12L, GlDirectDispatch.viewportComponent(3));
+                        return;
+                    }
+                    int count = GlDirectDispatch.componentCount(pname);
+                    if (count == 1) {
+                        MemoryUtil.memPutInt(params, GlDirectDispatch.glGetInteger(pname));
+                        return;
+                    }
+                    for (int i = 0; i < count; i++) {
+                        MemoryUtil.memPutInt(params + 4L * i, GlDirectDispatch.integerValue(pname, i));
+                    }
+                } catch (Throwable t) {
+                    fault(t);
                 }
-                return;
-            }
-            int count = componentCount(pname);
-            for (int i = 0; i < count; i++) {
-                MemoryUtil.memPutInt(params + 4L * i, integerValue(pname, i));
             }
         });
 
-        fn("glGetFloatv", "V:ip", (ret, args) -> {
-            int pname = argI(args, 0);
-            long params = argP(args, 1);
-            if (params == 0) {
-                return;
-            }
-            if (pname == GL_VIEWPORT) {
-                ensureViewport();
-                for (int i = 0; i < 4; i++) {
-                    MemoryUtil.memPutFloat(params + 4L * i, VIEWPORT[i]);
-                }
-            } else if (pname == GL_COLOR_CLEAR_VALUE) {
-                for (int i = 0; i < 4; i++) {
-                    MemoryUtil.memPutFloat(params + 4L * i, VRenderSystem.clearColor.get(i));
-                }
-            } else if (pname == GL_DEPTH_CLEAR_VALUE) {
-                MemoryUtil.memPutFloat(params, VRenderSystem.clearDepthValue);
-            } else if (pname == GL_LINE_WIDTH) {
-                MemoryUtil.memPutFloat(params, 1.0f);
-            } else {
-                int count = componentCount(pname);
-                for (int i = 0; i < count; i++) {
-                    MemoryUtil.memPutFloat(params + 4L * i, integerValue(pname, i));
+        direct("glGetFloatv", "V:ip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    int pname = argI(args, 0);
+                    long params = argP(args, 1);
+                    if (params == 0) {
+                        return;
+                    }
+                    if (pname == GL_VIEWPORT) {
+                        GlDirectDispatch.ensureViewport();
+                        for (int i = 0; i < 4; i++) {
+                            MemoryUtil.memPutFloat(params + 4L * i, GlDirectDispatch.viewportComponent(i));
+                        }
+                    } else if (pname == GL_COLOR_CLEAR_VALUE) {
+                        for (int i = 0; i < 4; i++) {
+                            MemoryUtil.memPutFloat(params + 4L * i, VRenderSystem.clearColor.get(i));
+                        }
+                    } else if (pname == GL_DEPTH_CLEAR_VALUE) {
+                        MemoryUtil.memPutFloat(params, VRenderSystem.clearDepthValue);
+                    } else if (pname == GL_LINE_WIDTH) {
+                        MemoryUtil.memPutFloat(params, 1.0f);
+                    } else {
+                        int count = GlDirectDispatch.componentCount(pname);
+                        for (int i = 0; i < count; i++) {
+                            MemoryUtil.memPutFloat(params + 4L * i, GlDirectDispatch.integerValue(pname, i));
+                        }
+                    }
+                } catch (Throwable t) {
+                    fault(t);
                 }
             }
         });
@@ -949,19 +970,26 @@ public final class GlFunctionRegistry {
             }
         });
 
-        fn("glGetBooleanv", "V:ip", (ret, args) -> {
-            int pname = argI(args, 0);
-            long params = argP(args, 1);
-            if (params == 0) {
-                return;
-            }
-            if (GlIntegerState.isBooleanIntegerState(pname)) {
-                int count = componentCount(pname);
-                for (int i = 0; i < count; i++) {
-                    MemoryUtil.memPutByte(params + i, (byte) (integerValue(pname, i) != 0 ? 1 : 0));
+        direct("glGetBooleanv", "V:ip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    int pname = argI(args, 0);
+                    long params = argP(args, 1);
+                    if (params == 0) {
+                        return;
+                    }
+                    if (GlIntegerState.isBooleanIntegerState(pname)) {
+                        int count = GlDirectDispatch.componentCount(pname);
+                        for (int i = 0; i < count; i++) {
+                            MemoryUtil.memPutByte(params + i, (byte) (GlDirectDispatch.integerValue(pname, i) != 0 ? 1 : 0));
+                        }
+                    } else {
+                        MemoryUtil.memPutByte(params, (byte) (GlCapabilityState.isEnabled(pname) ? 1 : 0));
+                    }
+                } catch (Throwable t) {
+                    fault(t);
                 }
-            } else {
-                MemoryUtil.memPutByte(params, (byte) (GlCapabilityState.isEnabled(pname) ? 1 : 0));
             }
         });
 
@@ -980,45 +1008,93 @@ public final class GlFunctionRegistry {
             }
         });
 
-        fn("glIsEnabled", "I:i", (ret, args) -> retI(ret, GlCapabilityState.isEnabled(argI(args, 0)) ? 1 : 0));
-    }
-
-    private static void registerGl11() {
-        fn("glEnable", "V:i", (ret, args) -> {
-            switch (argI(args, 0)) {
-                case GL_DEPTH_TEST -> VRenderSystem.enableDepthTest();
-                case GL_STENCIL_TEST -> VRenderSystem.enableStencilTest();
-                case GL_CULL_FACE -> VRenderSystem.enableCull();
-                case GL_BLEND -> VRenderSystem.enableBlend();
-                case GL_SCISSOR_TEST -> Renderer.setScissorEnabled(true);
-                default -> {
+        direct("glIsEnabled", "I:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    retI(ret, GlCapabilityState.isEnabled(argI(args, 0)) ? 1 : 0);
+                } catch (Throwable t) {
+                    fault(ret, 'I', t);
                 }
             }
         });
-        fn("glDisable", "V:i", (ret, args) -> {
-            switch (argI(args, 0)) {
-                case GL_DEPTH_TEST -> VRenderSystem.disableDepthTest();
-                case GL_STENCIL_TEST -> VRenderSystem.disableStencilTest();
-                case GL_CULL_FACE -> VRenderSystem.disableCull();
-                case GL_BLEND -> VRenderSystem.disableBlend();
-                case GL_SCISSOR_TEST -> Renderer.setScissorEnabled(false);
-                default -> {
+    }
+
+    private static void registerGl11() {
+        direct("glEnable", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    switch (argI(args, 0)) {
+                        case GL_DEPTH_TEST -> VRenderSystem.enableDepthTest();
+                        case GL_STENCIL_TEST -> VRenderSystem.enableStencilTest();
+                        case GL_CULL_FACE -> VRenderSystem.enableCull();
+                        case GL_BLEND -> VRenderSystem.enableBlend();
+                        case GL_SCISSOR_TEST -> Renderer.setScissorEnabled(true);
+                        default -> {
+                        }
+                    }
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glDisable", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    switch (argI(args, 0)) {
+                        case GL_DEPTH_TEST -> VRenderSystem.disableDepthTest();
+                        case GL_STENCIL_TEST -> VRenderSystem.disableStencilTest();
+                        case GL_CULL_FACE -> VRenderSystem.disableCull();
+                        case GL_BLEND -> VRenderSystem.disableBlend();
+                        case GL_SCISSOR_TEST -> Renderer.setScissorEnabled(false);
+                        default -> {
+                        }
+                    }
+                } catch (Throwable t) {
+                    fault(t);
                 }
             }
         });
 
         fn("glGenTextures", "V:ip", (ret, args) -> genLoop(args, GlTexture::genTextureId));
         fn("glDeleteTextures", "V:ip", (ret, args) -> deleteLoop(args, GlTexture::glDeleteTextures));
-        fn("glBindTexture", "V:ii", (ret, args) -> GlTexture.bindTexture(argI(args, 1)));
-        fn("glIsTexture", "I:i", (ret, args) -> {
-            int texture = argI(args, 0);
-            retI(ret, texture == 0 || GlTexture.getTexture(texture) != null ? 1 : 0);
+        direct("glBindTexture", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlTexture.bindTexture(argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glIsTexture", "I:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    int texture = argI(args, 0);
+                    retI(ret, texture == 0 || GlTexture.getTexture(texture) != null ? 1 : 0);
+                } catch (Throwable t) {
+                    fault(ret, 'I', t);
+                }
+            }
         });
 
         fn("glTexImage2D", "V:iiiiiiiip", (ret, args) -> GlTexture.texImage2D(argI(args, 0), argI(args, 1), argI(args, 2),
                 argI(args, 3), argI(args, 4), argI(args, 5), argI(args, 6), argI(args, 7), argP(args, 8)));
-        fn("glTexSubImage2D", "V:iiiiiiiip", (ret, args) -> GlTexture.texSubImage2D(argI(args, 0), argI(args, 1), argI(args, 2),
-                argI(args, 3), argI(args, 4), argI(args, 5), argI(args, 6), argI(args, 7), argP(args, 8)));
+        direct("glTexSubImage2D", "V:iiiiiiiip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlTexture.texSubImage2D(argI(args, 0), argI(args, 1), argI(args, 2),
+                            argI(args, 3), argI(args, 4), argI(args, 5), argI(args, 6), argI(args, 7), argP(args, 8));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         noop("glTexImage1D", "V:iiiiiiip");
         noop("glTexSubImage1D", "V:iiiiiip");
         noop("glCopyTexImage1D", "V:iiiiiii");
@@ -1028,9 +1104,16 @@ public final class GlFunctionRegistry {
         fn("glGetTexImage", "V:iiiip", (ret, args) -> GlTexture.getTexImage(argI(args, 0), argI(args, 1), argI(args, 2),
                 argI(args, 3), argP(args, 4)));
 
-        fn("glTexParameteri", "V:iii", (ret, args) -> {
-            if (argI(args, 0) == GL_TEXTURE_2D) {
-                GlTexture.texParameteri(GL_TEXTURE_2D, argI(args, 1), argI(args, 2));
+        direct("glTexParameteri", "V:iii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    if (argI(args, 0) == GL_TEXTURE_2D) {
+                        GlTexture.texParameteri(GL_TEXTURE_2D, argI(args, 1), argI(args, 2));
+                    }
+                } catch (Throwable t) {
+                    fault(t);
+                }
             }
         });
         noop("glTexParameterf", "V:iif");
@@ -1066,45 +1149,183 @@ public final class GlFunctionRegistry {
             }
         });
 
-        fn("glClear", "V:i", (ret, args) -> VRenderSystem.clear(argI(args, 0)));
-        fn("glClearColor", "V:ffff", (ret, args) -> VRenderSystem.setClearColor(argF(args, 0), argF(args, 1), argF(args, 2), argF(args, 3)));
-        fn("glClearDepth", "V:d", (ret, args) -> VRenderSystem.clearDepth(argD(args, 0)));
+        direct("glClear", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.clear(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glClearColor", "V:ffff", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.setClearColor(argF(args, 0), argF(args, 1), argF(args, 2), argF(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glClearDepth", "V:d", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.clearDepth(argD(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glClearStencil", "V:i", (ret, args) -> VRenderSystem.clearStencil(argI(args, 0)));
-        fn("glColorMask", "V:bbbb", (ret, args) -> VRenderSystem.colorMask(argB(args, 0), argB(args, 1), argB(args, 2), argB(args, 3)));
-        fn("glDepthMask", "V:b", (ret, args) -> VRenderSystem.depthMask(argB(args, 0)));
-        fn("glDepthFunc", "V:i", (ret, args) -> VRenderSystem.depthFunc(argI(args, 0)));
+        direct("glColorMask", "V:bbbb", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.colorMask(argB(args, 0), argB(args, 1), argB(args, 2), argB(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glDepthMask", "V:b", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.depthMask(argB(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glDepthFunc", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.depthFunc(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         noop("glDepthRange", "V:dd");
-        fn("glBlendFunc", "V:ii", (ret, args) -> VRenderSystem.blendFunc(argI(args, 0), argI(args, 1)));
-        fn("glCullFace", "V:i", (ret, args) -> VRenderSystem.cullFace(argI(args, 0)));
-        fn("glFrontFace", "V:i", (ret, args) -> VRenderSystem.frontFace(argI(args, 0)));
-        fn("glStencilFunc", "V:iii", (ret, args) -> VRenderSystem.stencilFunc(argI(args, 0), argI(args, 1), argI(args, 2)));
+        direct("glBlendFunc", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.blendFunc(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glCullFace", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.cullFace(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glFrontFace", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.frontFace(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glStencilFunc", "V:iii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.stencilFunc(argI(args, 0), argI(args, 1), argI(args, 2));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glStencilMask", "V:i", (ret, args) -> VRenderSystem.stencilMask(argI(args, 0)));
         fn("glStencilOp", "V:iii", (ret, args) -> VRenderSystem.stencilOp(argI(args, 0), argI(args, 1), argI(args, 2)));
-        fn("glViewport", "V:iiii", (ret, args) -> {
-            VIEWPORT[0] = argI(args, 0);
-            VIEWPORT[1] = argI(args, 1);
-            VIEWPORT[2] = argI(args, 2);
-            VIEWPORT[3] = argI(args, 3);
-            Renderer.setGlViewport(VIEWPORT[0], VIEWPORT[1], VIEWPORT[2], VIEWPORT[3]);
+        direct("glViewport", "V:iiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlDirectDispatch.glViewport(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
         });
-        fn("glScissor", "V:iiii", (ret, args) -> Renderer.setScissor(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
+        direct("glScissor", "V:iiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    Renderer.setScissor(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glLineWidth", "V:f", (ret, args) -> VRenderSystem.setLineWidth(argF(args, 0)));
         noop("glPointSize", "V:f");
-        fn("glPolygonMode", "V:ii", (ret, args) -> VRenderSystem.setPolygonModeGL(argI(args, 1)));
+        direct("glPolygonMode", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.setPolygonModeGL(argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         noop("glPolygonOffset", "V:ff");
         noop("glLogicOp", "V:i");
         noop("glHint", "V:ii");
         noop("glFinish", "V:");
         noop("glFlush", "V:");
-        fn("glPixelStorei", "V:ii", (ret, args) -> GlPixelStore.setInteger(argI(args, 0), argI(args, 1)));
+        direct("glPixelStorei", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlPixelStore.setInteger(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glPixelStoref", "V:if", (ret, args) -> GlPixelStore.setInteger(argI(args, 0), (int) argF(args, 1)));
         noop("glDrawBuffer", "V:i");
         noop("glReadBuffer", "V:i");
         fn("glReadPixels", "V:iiiiiip", (ret, args) -> GlReadPixels.readPixels(
                 argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3),
                 argI(args, 4), argI(args, 5), argP(args, 6)));
-        fn("glDrawArrays", "V:iii", (ret, args) -> GlDrawContract.drawArrays(argI(args, 0), argI(args, 1), argI(args, 2)));
-        fn("glDrawElements", "V:iiip", (ret, args) -> GlDrawContract.drawElements(argI(args, 0), argI(args, 1), argI(args, 2), argP(args, 3)));
+        direct("glDrawArrays", "V:iii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlDrawContract.drawArrays(argI(args, 0), argI(args, 1), argI(args, 2));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glDrawElements", "V:iiip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlDrawContract.drawElements(argI(args, 0), argI(args, 1), argI(args, 2), argP(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
     }
 
     private static void registerGl12to14() {
@@ -1113,7 +1334,16 @@ public final class GlFunctionRegistry {
         noop("glTexSubImage3D", "V:iiiiiiiiiip");
         noop("glCopyTexSubImage3D", "V:iiiiiiiii");
 
-        fn("glActiveTexture", "V:i", (ret, args) -> GlTexture.activeTexture(argI(args, 0)));
+        direct("glActiveTexture", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlTexture.activeTexture(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         noop("glSampleCoverage", "V:fb");
         noop("glCompressedTexImage1D", "V:iiiiiip");
         fn("glCompressedTexImage2D", "V:iiiiiiip", (ret, args) -> {
@@ -1134,8 +1364,26 @@ public final class GlFunctionRegistry {
         noop("glCompressedTexSubImage3D", "V:iiiiiiiiiip");
         noop("glGetCompressedTexImage", "V:iip");
 
-        fn("glBlendFuncSeparate", "V:iiii", (ret, args) -> VRenderSystem.blendFuncSeparate(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
-        fn("glBlendEquation", "V:i", (ret, args) -> VRenderSystem.blendEquation(argI(args, 0)));
+        direct("glBlendFuncSeparate", "V:iiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.blendFuncSeparate(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glBlendEquation", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.blendEquation(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glBlendColor", "V:ffff", (ret, args) -> VRenderSystem.blendColor(argF(args, 0), argF(args, 1), argF(args, 2), argF(args, 3)));
         fn("glMultiDrawArrays", "V:ippi", (ret, args) -> {
             int mode = argI(args, 0);
@@ -1166,24 +1414,56 @@ public final class GlFunctionRegistry {
     private static void registerGl15() {
         fn("glGenBuffers", "V:ip", (ret, args) -> genLoop(args, GlBuffer::glGenBuffers));
         fn("glDeleteBuffers", "V:ip", (ret, args) -> deleteLoop(args, GlBuffer::glDeleteBuffers));
-        fn("glBindBuffer", "V:ii", (ret, args) -> GlBuffer.glBindBuffer(argI(args, 0), argI(args, 1)));
-        fn("glIsBuffer", "I:i", (ret, args) -> retI(ret, GlBuffer.glIsBuffer(argI(args, 0)) ? 1 : 0));
-        fn("glBufferData", "V:ilpi", (ret, args) -> {
-            int target = argI(args, 0);
-            long size = argL(args, 1);
-            long data = argP(args, 2);
-            int usage = argI(args, 3);
-            if (data != 0 && size > 0) {
-                GlBuffer.glBufferData(target, MemoryUtil.memByteBuffer(data, (int) size), usage);
-            } else {
-                GlBuffer.glBufferData(target, size, usage);
+        direct("glBindBuffer", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlBuffer.glBindBuffer(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
             }
         });
-        fn("glBufferSubData", "V:illp", (ret, args) -> {
-            long size = argL(args, 2);
-            long data = argP(args, 3);
-            if (data != 0 && size > 0) {
-                GlBuffer.glBufferSubData(argI(args, 0), argL(args, 1), MemoryUtil.memByteBuffer(data, (int) size));
+        direct("glIsBuffer", "I:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    retI(ret, GlBuffer.glIsBuffer(argI(args, 0)) ? 1 : 0);
+                } catch (Throwable t) {
+                    fault(ret, 'I', t);
+                }
+            }
+        });
+        direct("glBufferData", "V:ilpi", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    int target = argI(args, 0);
+                    long size = argL(args, 1);
+                    long data = argP(args, 2);
+                    int usage = argI(args, 3);
+                    if (data != 0 && size > 0) {
+                        GlBuffer.glBufferData(target, MemoryUtil.memByteBuffer(data, (int) size), usage);
+                    } else {
+                        GlBuffer.glBufferData(target, size, usage);
+                    }
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glBufferSubData", "V:illp", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    long size = argL(args, 2);
+                    long data = argP(args, 3);
+                    if (data != 0 && size > 0) {
+                        GlBuffer.glBufferSubData(argI(args, 0), argL(args, 1), MemoryUtil.memByteBuffer(data, (int) size));
+                    }
+                } catch (Throwable t) {
+                    fault(t);
+                }
             }
         });
         fn("glGetBufferSubData", "V:illp", (ret, args) -> {
@@ -1279,8 +1559,26 @@ public final class GlFunctionRegistry {
         fn("glCompileShader", "V:i", (ret, args) -> GlProgram.compileShader(argI(args, 0)));
         fn("glLinkProgram", "V:i", (ret, args) -> GlProgram.linkProgram(argI(args, 0)));
         noop("glValidateProgram", "V:i");
-        fn("glUseProgram", "V:i", (ret, args) -> GlProgram.useProgram(argI(args, 0)));
-        fn("glIsProgram", "I:i", (ret, args) -> retI(ret, GlProgram.isProgram(argI(args, 0)) ? 1 : 0));
+        direct("glUseProgram", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.useProgram(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glIsProgram", "I:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    retI(ret, GlProgram.isProgram(argI(args, 0)) ? 1 : 0);
+                } catch (Throwable t) {
+                    fault(ret, 'I', t);
+                }
+            }
+        });
         fn("glIsShader", "I:i", (ret, args) -> retI(ret, argI(args, 0) > 0 ? 1 : 0));
         fn("glGetShaderiv", "V:iip", (ret, args) -> {
             long params = argP(args, 2);
@@ -1330,14 +1628,86 @@ public final class GlFunctionRegistry {
                 GlProgramQueries.activeVariable(GlProgram.activeAttribute(argI(args, 0), argI(args, 1)),
                         argI(args, 2), argP(args, 3), argP(args, 4), argP(args, 5), argP(args, 6)));
 
-        fn("glUniform1i", "V:ii", (ret, args) -> GlProgram.uniform1i(argI(args, 0), argI(args, 1)));
-        fn("glUniform1f", "V:if", (ret, args) -> GlProgram.uniform1f(argI(args, 0), argF(args, 1)));
-        fn("glUniform2f", "V:iff", (ret, args) -> GlProgram.uniform2f(argI(args, 0), argF(args, 1), argF(args, 2)));
-        fn("glUniform3f", "V:ifff", (ret, args) -> GlProgram.uniform3f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3)));
-        fn("glUniform4f", "V:iffff", (ret, args) -> GlProgram.uniform4f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3), argF(args, 4)));
-        fn("glUniform2i", "V:iii", (ret, args) -> GlProgram.uniform2i(argI(args, 0), argI(args, 1), argI(args, 2)));
-        fn("glUniform3i", "V:iiii", (ret, args) -> GlProgram.uniform3i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3)));
-        fn("glUniform4i", "V:iiiii", (ret, args) -> GlProgram.uniform4i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argI(args, 4)));
+        direct("glUniform1i", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform1i(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform1f", "V:if", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform1f(argI(args, 0), argF(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform2f", "V:iff", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform2f(argI(args, 0), argF(args, 1), argF(args, 2));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform3f", "V:ifff", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform3f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform4f", "V:iffff", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform4f(argI(args, 0), argF(args, 1), argF(args, 2), argF(args, 3), argF(args, 4));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform2i", "V:iii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform2i(argI(args, 0), argI(args, 1), argI(args, 2));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform3i", "V:iiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform3i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniform4i", "V:iiiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniform4i(argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argI(args, 4));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glUniform1fv", "V:iip", (ret, args) ->
                 GlProgram.uniform1fv(argI(args, 0), argI(args, 1), argP(args, 2)));
         fn("glUniform2fv", "V:iip", (ret, args) -> {
@@ -1369,19 +1739,62 @@ public final class GlFunctionRegistry {
         fn("glUniform4iv", "V:iip", (ret, args) ->
                 GlProgram.uniformiv(argI(args, 0), 4, argI(args, 1), argP(args, 2)));
         noop("glUniformMatrix2fv", "V:iibp");
-        fn("glUniformMatrix3fv", "V:iibp", (ret, args) ->
-                GlProgram.uniformMatrix3fv(argI(args, 0), argI(args, 1), argB(args, 2), argP(args, 3)));
-        fn("glUniformMatrix4fv", "V:iibp", (ret, args) ->
-                GlProgram.uniformMatrix4fv(argI(args, 0), argI(args, 1), argB(args, 2), argP(args, 3)));
+        direct("glUniformMatrix3fv", "V:iibp", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniformMatrix3fv(argI(args, 0), argI(args, 1), argB(args, 2), argP(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glUniformMatrix4fv", "V:iibp", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlProgram.uniformMatrix4fv(argI(args, 0), argI(args, 1), argB(args, 2), argP(args, 3));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glGetUniformfv", "V:iip", (ret, args) ->
                 GlProgram.getUniformfv(argI(args, 0), argI(args, 1), argP(args, 2)));
         fn("glGetUniformiv", "V:iip", (ret, args) ->
                 GlProgram.getUniformiv(argI(args, 0), argI(args, 1), argP(args, 2)));
 
-        fn("glEnableVertexAttribArray", "V:i", (ret, args) -> GlVertexArray.enableVertexAttribArray(argI(args, 0)));
-        fn("glDisableVertexAttribArray", "V:i", (ret, args) -> GlVertexArray.disableVertexAttribArray(argI(args, 0)));
-        fn("glVertexAttribPointer", "V:iiibip", (ret, args) -> GlVertexArray.vertexAttribPointer(
-                argI(args, 0), argI(args, 1), argI(args, 2), argB(args, 3), argI(args, 4), argP(args, 5)));
+        direct("glEnableVertexAttribArray", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.enableVertexAttribArray(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glDisableVertexAttribArray", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.disableVertexAttribArray(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glVertexAttribPointer", "V:iiibip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.vertexAttribPointer(
+                            argI(args, 0), argI(args, 1), argI(args, 2), argB(args, 3), argI(args, 4), argP(args, 5));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glGetVertexAttribiv", "V:iip", (ret, args) -> {
             long params = argP(args, 2);
             if (params != 0) {
@@ -1408,7 +1821,16 @@ public final class GlFunctionRegistry {
         });
 
         noop("glDrawBuffers", "V:ip");
-        fn("glBlendEquationSeparate", "V:ii", (ret, args) -> VRenderSystem.blendEquationSeparate(argI(args, 0), argI(args, 1)));
+        direct("glBlendEquationSeparate", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    VRenderSystem.blendEquationSeparate(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glStencilOpSeparate", "V:iiii", (ret, args) -> VRenderSystem.stencilOp(argI(args, 1), argI(args, 2), argI(args, 3)));
         fn("glStencilFuncSeparate", "V:iiii", (ret, args) -> VRenderSystem.stencilFunc(argI(args, 1), argI(args, 2), argI(args, 3)));
         fn("glStencilMaskSeparate", "V:ii", (ret, args) -> VRenderSystem.stencilMask(argI(args, 1)));
@@ -1426,29 +1848,71 @@ public final class GlFunctionRegistry {
     private static void registerGl30() {
         fn("glGenFramebuffers", "V:ip", (ret, args) -> genLoop(args, GlFramebuffer::genFramebufferId));
         fn("glDeleteFramebuffers", "V:ip", (ret, args) -> deleteLoop(args, GlFramebuffer::deleteFramebuffer));
-        fn("glBindFramebuffer", "V:ii", (ret, args) -> GlFramebuffer.bindFramebuffer(argI(args, 0), argI(args, 1)));
-        fn("glIsFramebuffer", "I:i", (ret, args) -> {
-            int framebuffer = argI(args, 0);
-            retI(ret, framebuffer == 0 || GlFramebuffer.getFramebuffer(framebuffer) != null ? 1 : 0);
+        direct("glBindFramebuffer", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlFramebuffer.bindFramebuffer(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glIsFramebuffer", "I:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    int framebuffer = argI(args, 0);
+                    retI(ret, framebuffer == 0 || GlFramebuffer.getFramebuffer(framebuffer) != null ? 1 : 0);
+                } catch (Throwable t) {
+                    fault(ret, 'I', t);
+                }
+            }
         });
         fn("glCheckFramebufferStatus", "I:i", (ret, args) -> retI(ret, GlFramebuffer.glCheckFramebufferStatus(argI(args, 0))));
-        fn("glFramebufferTexture2D", "V:iiiii", (ret, args) -> GlFramebuffer.framebufferTexture2D(argI(args, 0), argI(args, 1),
-                argI(args, 2), argI(args, 3), argI(args, 4)));
+        direct("glFramebufferTexture2D", "V:iiiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlFramebuffer.framebufferTexture2D(argI(args, 0), argI(args, 1),
+                            argI(args, 2), argI(args, 3), argI(args, 4));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glFramebufferRenderbuffer", "V:iiii", (ret, args) -> GlFramebuffer.framebufferRenderbuffer(argI(args, 0), argI(args, 1),
                 argI(args, 2), argI(args, 3)));
-        fn("glGetFramebufferAttachmentParameteriv", "V:iiip", (ret, args) -> {
-            long params = argP(args, 3);
-            if (params != 0) {
-                MemoryUtil.memPutInt(params, GlFramebuffer.getFramebufferAttachmentParameteri(argI(args, 0), argI(args, 1), argI(args, 2)));
+        direct("glGetFramebufferAttachmentParameteriv", "V:iiip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    long params = argP(args, 3);
+                    if (params != 0) {
+                        MemoryUtil.memPutInt(params, GlFramebuffer.getFramebufferAttachmentParameteri(
+                                argI(args, 0), argI(args, 1), argI(args, 2)));
+                    }
+                } catch (Throwable t) {
+                    fault(t);
+                }
             }
         });
         noop("glFramebufferTexture1D", "V:iiiii");
         noop("glFramebufferTexture3D", "V:iiiiii");
         noop("glFramebufferTextureLayer", "V:iiiii");
-        fn("glBlitFramebuffer", "V:iiiiiiiiii", (ret, args) -> GlFramebuffer.blitFramebuffer(
-                argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3),
-                argI(args, 4), argI(args, 5), argI(args, 6), argI(args, 7),
-                argI(args, 8), argI(args, 9)));
+        direct("glBlitFramebuffer", "V:iiiiiiiiii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlFramebuffer.blitFramebuffer(
+                            argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3),
+                            argI(args, 4), argI(args, 5), argI(args, 6), argI(args, 7),
+                            argI(args, 8), argI(args, 9));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
 
         fn("glGenRenderbuffers", "V:ip", (ret, args) -> genLoop(args, GlRenderbuffer::genId));
         fn("glDeleteRenderbuffers", "V:ip", (ret, args) -> deleteLoop(args, GlRenderbuffer::deleteRenderbuffer));
@@ -1470,8 +1934,26 @@ public final class GlFunctionRegistry {
 
         fn("glGenVertexArrays", "V:ip", (ret, args) -> genLoop(args, GlVertexArray::genVertexArray));
         fn("glDeleteVertexArrays", "V:ip", (ret, args) -> deleteLoop(args, GlVertexArray::deleteVertexArray));
-        fn("glBindVertexArray", "V:i", (ret, args) -> GlVertexArray.bindVertexArray(argI(args, 0)));
-        fn("glIsVertexArray", "I:i", (ret, args) -> retI(ret, GlVertexArray.isVertexArray(argI(args, 0)) ? 1 : 0));
+        direct("glBindVertexArray", "V:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.bindVertexArray(argI(args, 0));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
+        direct("glIsVertexArray", "I:i", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    retI(ret, GlVertexArray.isVertexArray(argI(args, 0)) ? 1 : 0);
+                } catch (Throwable t) {
+                    fault(ret, 'I', t);
+                }
+            }
+        });
 
         fn("glGenerateMipmap", "V:i", (ret, args) -> {
             if (argI(args, 0) == GL_TEXTURE_2D) {
@@ -1512,8 +1994,17 @@ public final class GlFunctionRegistry {
         noop("glBeginConditionalRender", "V:ii");
         noop("glEndConditionalRender", "V:");
         noop("glClampColor", "V:ii");
-        fn("glVertexAttribIPointer", "V:iiiip", (ret, args) -> GlVertexArray.vertexAttribIPointer(
-                argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argP(args, 4)));
+        direct("glVertexAttribIPointer", "V:iiiip", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.vertexAttribIPointer(
+                            argI(args, 0), argI(args, 1), argI(args, 2), argI(args, 3), argP(args, 4));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glGetVertexAttribIiv", "V:iip", (ret, args) -> {
             long params = argP(args, 2);
             if (params != 0) {
@@ -1643,7 +2134,16 @@ public final class GlFunctionRegistry {
         fn("glGenSamplers", "V:ip", (ret, args) -> genLoop(args, GlSampler::genSamplers));
         fn("glDeleteSamplers", "V:ip", (ret, args) -> deleteLoop(args, GlSampler::deleteSamplers));
         fn("glIsSampler", "I:i", (ret, args) -> retI(ret, GlSampler.isSampler(argI(args, 0)) ? 1 : 0));
-        fn("glBindSampler", "V:ii", (ret, args) -> GlSampler.bindSampler(argI(args, 0), argI(args, 1)));
+        direct("glBindSampler", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlSampler.bindSampler(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         fn("glSamplerParameteri", "V:iii", (ret, args) -> GlSampler.samplerParameteri(argI(args, 0), argI(args, 1), argI(args, 2)));
         fn("glSamplerParameterf", "V:iif", (ret, args) -> GlSampler.samplerParameterf(argI(args, 0), argI(args, 1), argF(args, 2)));
         fn("glSamplerParameteriv", "V:iip", (ret, args) -> {
@@ -1726,7 +2226,16 @@ public final class GlFunctionRegistry {
             noop(name, "V:iip");
         }
 
-        fn("glVertexAttribDivisor", "V:ii", (ret, args) -> GlVertexArray.vertexAttribDivisor(argI(args, 0), argI(args, 1)));
+        direct("glVertexAttribDivisor", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.vertexAttribDivisor(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
 
         noop("glVertexAttribLPointer", "V:iiiip");
         noop("glBindFragDataLocationIndexed", "V:iiip");
@@ -3367,7 +3876,16 @@ public final class GlFunctionRegistry {
         noop("glMultiDrawArraysIndirectCountARB", "V:iplii");
         noop("glMultiDrawElementsIndirectCountARB", "V:iiplii");
         fn("glVertexArrayVertexAttribDivisorEXT", "V:iii", (ret, args) -> GlVertexArray.vertexArrayVertexAttribDivisor(argI(args, 0), argI(args, 1), argI(args, 2)));
-        fn("glVertexAttribDivisorARB", "V:ii", (ret, args) -> GlVertexArray.vertexAttribDivisor(argI(args, 0), argI(args, 1)));
+        direct("glVertexAttribDivisorARB", "V:ii", (cif, name) -> new GlTrampolines.DirectCallback(cif, name) {
+            @Override
+            public void callback(long ret, long args) {
+                try {
+                    GlVertexArray.vertexAttribDivisor(argI(args, 0), argI(args, 1));
+                } catch (Throwable t) {
+                    fault(t);
+                }
+            }
+        });
         noop("glPointParameterfARB", "V:if");
         noop("glPointParameterfvARB", "V:ip");
 

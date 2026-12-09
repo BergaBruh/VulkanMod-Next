@@ -2,7 +2,7 @@ package net.vulkanmod.gl;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
-import net.vulkanmod.compat.gl.GlIntegerState;
+import net.vulkanmod.compat.gl.TextureUnitLimits;
 import net.vulkanmod.vulkan.util.MappedBuffer;
 import net.vulkanmod.vulkan.shader.parser.LevititeShaderConverter;
 import org.lwjgl.opengl.GL11;
@@ -27,13 +27,62 @@ public final class GlProgram {
     private static int nextShaderId = 1;
     private static int nextProgramId = 1;
     private static int nextUniformLocation = 1;
+    private static long nextProgramStateToken = 1L;
+    private static final int MAX_FAST_UNIFORM_LOCATIONS = 1 << 16;
+    private static final int MAX_FAST_PROGRAMS = 256;
 
     private static final Int2ReferenceOpenHashMap<Shader> SHADERS = new Int2ReferenceOpenHashMap<>();
     private static final Int2ReferenceOpenHashMap<Program> PROGRAMS = new Int2ReferenceOpenHashMap<>();
+    private static final Program[] FAST_PROGRAMS = new Program[MAX_FAST_PROGRAMS];
+    private static UniformLocation[] uniformLocationTable = new UniformLocation[256];
     private static final Int2ObjectOpenHashMap<UniformLocation> UNIFORM_LOCATIONS = new Int2ObjectOpenHashMap<>();
 
     private static int currentProgramId;
+    private static Program currentProgram;
     private static final CopyOnWriteArrayList<IntConsumer> LIFECYCLE_LISTENERS = new CopyOnWriteArrayList<>();
+
+    private static Program getProgram(int id) {
+        if (id > 0 && id < MAX_FAST_PROGRAMS) {
+            return FAST_PROGRAMS[id];
+        }
+        return PROGRAMS.get(id);
+    }
+
+    private static void putUniformLocation(int location, UniformLocation entry) {
+        if (location > 0 && location < MAX_FAST_UNIFORM_LOCATIONS) {
+            UniformLocation[] table = uniformLocationTable;
+            if (location >= table.length) {
+                int newLength = table.length;
+                while (newLength <= location) {
+                    newLength <<= 1;
+                }
+                table = Arrays.copyOf(table, Math.min(newLength, MAX_FAST_UNIFORM_LOCATIONS));
+                uniformLocationTable = table;
+            }
+            table[location] = entry;
+        } else {
+            UNIFORM_LOCATIONS.put(location, entry);
+        }
+    }
+
+    private static UniformLocation getUniformLocationEntry(int location) {
+        if (location <= 0) {
+            return null;
+        }
+        UniformLocation[] table = uniformLocationTable;
+        if (location < table.length) {
+            return table[location];
+        }
+        return UNIFORM_LOCATIONS.get(location);
+    }
+
+    private static void removeUniformLocation(int location) {
+        if (location > 0 && location < uniformLocationTable.length) {
+            uniformLocationTable[location] = null;
+        } else {
+            UNIFORM_LOCATIONS.remove(location);
+        }
+    }
 
     public static AutoCloseable addLifecycleListener(IntConsumer listener) {
         java.util.Objects.requireNonNull(listener, "listener");
@@ -99,12 +148,16 @@ public final class GlProgram {
 
     public static int createProgram() {
         int id = nextProgramId++;
-        PROGRAMS.put(id, new Program());
+        Program created = new Program(nextProgramStateToken++);
+        PROGRAMS.put(id, created);
+        if (id > 0 && id < MAX_FAST_PROGRAMS) {
+            FAST_PROGRAMS[id] = created;
+        }
         return id;
     }
 
     public static void attachShader(int program, int shader) {
-        Program programObj = PROGRAMS.get(program);
+        Program programObj = getProgram(program);
         Shader source = SHADERS.get(shader);
         if (programObj != null && source != null && !programObj.attachedShaders.containsKey(shader)) {
             programObj.attachedShaders.put(shader, source);
@@ -113,7 +166,7 @@ public final class GlProgram {
     }
 
     public static void detachShader(int program, int shader) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         if (owner != null) {
             Shader detached = owner.attachedShaders.remove(shader);
             if (detached != null) releaseShader(shader, detached);
@@ -121,7 +174,7 @@ public final class GlProgram {
     }
 
     public static LinkedProgram linkedProgram(int program) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         return owner != null ? owner.linkedProgram : null;
     }
 
@@ -138,7 +191,7 @@ public final class GlProgram {
     }
 
     public static void bindAttribLocation(int program, int index, CharSequence name) {
-        Program programObj = PROGRAMS.get(program);
+        Program programObj = getProgram(program);
         if (programObj != null && name != null) {
             programObj.explicitAttributeBindings.put(name.toString(), index);
             programObj.attributeLocations.put(name.toString(), index);
@@ -146,7 +199,7 @@ public final class GlProgram {
     }
 
     public static void linkProgram(int program) {
-        Program programObj = PROGRAMS.get(program);
+        Program programObj = getProgram(program);
         if (programObj != null) {
             int[] ids = programObj.attachedShaders.keySet().toIntArray();
             Arrays.sort(ids);
@@ -160,16 +213,18 @@ public final class GlProgram {
             LevititeProgramReflection reflection = LevititeProgramReflection.tryCreate(captured);
             clearUniforms(programObj);
             programObj.linkGeneration = captured.generation();
+            programObj.stateToken = nextProgramStateToken++;
             programObj.linkedProgram = captured;
             programObj.linked = true;
             programObj.reflection = reflection;
             initializeReflectedUniforms(programObj);
+            programObj.storageRevision++;
             notifyLifecycleListeners(program);
         }
     }
 
     public static int getProgrami(int program, int pname) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         LevititeProgramReflection reflection = owner != null ? owner.reflection : null;
         if (reflection != null) {
             switch (pname) {
@@ -204,33 +259,58 @@ public final class GlProgram {
     public record ActiveVariable(String name, int size, int type) {}
 
     public static ActiveVariable activeUniform(int program, int index) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         return owner != null && index >= 0 && index < owner.activeUniforms.size()
                 ? owner.activeUniforms.get(index) : null;
     }
 
     public static ActiveVariable activeAttribute(int program, int index) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         return owner != null && index >= 0 && index < owner.activeAttributes.size()
                 ? owner.activeAttributes.get(index) : null;
     }
 
     public static LevititeShaderConverter.Result convertedProgram(int program) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         return owner != null && owner.reflection != null ? owner.reflection.conversion() : null;
     }
 
     public static void useProgram(int program) {
-        currentProgramId = isProgram(program) ? program : 0;
+        if (program == currentProgramId) {
+            return;
+        }
+        if (program == 0) {
+            currentProgramId = 0;
+            currentProgram = null;
+            return;
+        }
+        Program programObj = getProgram(program);
+        if (programObj != null) {
+            currentProgramId = program;
+            currentProgram = programObj;
+        } else {
+            currentProgramId = 0;
+            currentProgram = null;
+        }
     }
 
     public static boolean isProgram(int program) {
-        return program == 0 || PROGRAMS.containsKey(program);
+        if (program == 0) {
+            return true;
+        }
+        if (program > 0 && program < MAX_FAST_PROGRAMS) {
+            return FAST_PROGRAMS[program] != null;
+        }
+        return PROGRAMS.containsKey(program);
     }
 
     public static void deleteProgram(int program) {
+        if (program > 0 && program < MAX_FAST_PROGRAMS) {
+            FAST_PROGRAMS[program] = null;
+        }
         Program removed = PROGRAMS.remove(program);
         if (removed != null) {
+            removed.stateToken = 0L;
             for (var entry : removed.attachedShaders.int2ReferenceEntrySet()) {
                 releaseShader(entry.getIntKey(), entry.getValue());
             }
@@ -239,6 +319,7 @@ public final class GlProgram {
         }
         if (currentProgramId == program) {
             currentProgramId = 0;
+            currentProgram = null;
         }
         if (removed != null) {
             notifyLifecycleListeners(program);
@@ -249,8 +330,41 @@ public final class GlProgram {
         return currentProgramId;
     }
 
+    public static long linkGeneration(int program) {
+        Program programObj = getProgram(program);
+        return programObj != null ? programObj.linkGeneration : 0L;
+    }
+
+    public static long currentProgramStateToken() {
+        Program programObj = currentProgram;
+        return programObj != null ? programObj.stateToken : 0L;
+    }
+
+    public static int currentProgramStorageRevision() {
+        Program programObj = currentProgram;
+        return programObj != null ? programObj.storageRevision : 0;
+    }
+
+    public static UniformSlot resolveCurrentUniformSlot(String name) {
+        Program programObj = currentProgram;
+        if (programObj == null || name == null) {
+            return null;
+        }
+        UniformValue direct = programObj.uniformValues.get(name);
+        if (direct != null) {
+            return new UniformSlot(direct, null);
+        }
+        if (programObj.reflection != null) {
+            UniformLocation alias = ownedLocation(programObj, name);
+            if (alias != null && alias.value != null) {
+                return new UniformSlot(null, alias);
+            }
+        }
+        return null;
+    }
+
     public static int getAttribLocation(int program, CharSequence name) {
-        Program programObj = PROGRAMS.get(program);
+        Program programObj = getProgram(program);
         if (programObj == null || name == null) {
             return -1;
         }
@@ -272,7 +386,7 @@ public final class GlProgram {
     }
 
     public static int getUniformLocation(int program, CharSequence name) {
-        Program programObj = PROGRAMS.get(program);
+        Program programObj = getProgram(program);
         if (programObj == null || name == null) {
             return -1;
         }
@@ -283,16 +397,50 @@ public final class GlProgram {
 
         return programObj.uniformLocations.computeIfAbsent(name.toString(), uniformName -> {
             int location = nextUniformLocation++;
-            UNIFORM_LOCATIONS.put(location, new UniformLocation(programObj, uniformName));
+            putUniformLocation(location, new UniformLocation(programObj, uniformName));
             return location;
         });
     }
 
     public static void uniform1i(int location, int value) {
-        UniformLocation target = prepareWrite(location, GL20.GL_INT, 1, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 1) {
+            if (type == 0) {
+                if (val.ints != null && val.ints.length >= 1 && val.floats.length >= 1) {
+                    int off = target.offset;
+                    val.floats[off] = value;
+                    val.ints[off] = value;
+                    val.markWrittenAndSync();
+                    return;
+                }
+            } else if (type == GL20.GL_SAMPLER_2D) {
+                if (value < 0 || value >= TextureUnitLimits.COMBINED) return;
+                int off = target.offset;
+                val.floats[off] = value;
+                if (val.ints != null) {
+                    val.ints[off] = value;
+                }
+                val.markWrittenAndSync();
+                return;
+            } else if (type == GL20.GL_INT) {
+                int off = target.offset;
+                val.floats[off] = value;
+                if (val.ints != null) {
+                    val.ints[off] = value;
+                }
+                val.markWrittenAndSync();
+                return;
+            }
+        }
+        target = prepareWrite(location, GL20.GL_INT, 1, 1);
         if (target != null) {
-            if (target.type == GL20.GL_SAMPLER_2D && (value < 0
-                    || value >= GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS))) return;
+            if (target.type == GL20.GL_SAMPLER_2D && (value < 0 || value >= TextureUnitLimits.COMBINED)) return;
             target.value.floats[target.offset] = value;
             if (target.value.ints != null) {
                 target.value.ints[target.offset] = value;
@@ -302,7 +450,20 @@ public final class GlProgram {
     }
 
     public static void uniform1f(int location, float value) {
-        UniformLocation target = prepareWrite(location, GL20.GL_FLOAT, 1, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 1
+                && ((type == 0 && val.ints == null && val.floats.length >= 1) || type == GL20.GL_FLOAT)) {
+            val.floats[target.offset] = value;
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_FLOAT, 1, 1);
         if (target != null) {
             target.value.floats[target.offset] = value;
             target.value.markWrittenAndSync();
@@ -310,7 +471,23 @@ public final class GlProgram {
     }
 
     public static void uniform2f(int location, float x, float y) {
-        UniformLocation target = prepareWrite(location, GL20.GL_FLOAT_VEC2, 2, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 2
+                && ((type == 0 && val.ints == null && val.floats.length >= 2) || type == GL20.GL_FLOAT_VEC2)) {
+            int off = target.offset;
+            float[] floats = val.floats;
+            floats[off] = x;
+            floats[off + 1] = y;
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_FLOAT_VEC2, 2, 1);
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
@@ -319,7 +496,24 @@ public final class GlProgram {
     }
 
     public static void uniform3f(int location, float x, float y, float z) {
-        UniformLocation target = prepareWrite(location, GL20.GL_FLOAT_VEC3, 3, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 3
+                && ((type == 0 && val.ints == null && val.floats.length >= 3) || type == GL20.GL_FLOAT_VEC3)) {
+            int off = target.offset;
+            float[] floats = val.floats;
+            floats[off] = x;
+            floats[off + 1] = y;
+            floats[off + 2] = z;
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_FLOAT_VEC3, 3, 1);
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
@@ -329,7 +523,29 @@ public final class GlProgram {
     }
 
     public static void uniform2i(int location, int x, int y) {
-        UniformLocation target = prepareWrite(location, GL20.GL_INT_VEC2, 2, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 2
+                && ((type == 0 && val.ints != null && val.ints.length >= 2 && val.floats.length >= 2)
+                || type == GL20.GL_INT_VEC2)) {
+            int off = target.offset;
+            float[] floats = val.floats;
+            floats[off] = x;
+            floats[off + 1] = y;
+            if (val.ints != null) {
+                int[] ints = val.ints;
+                ints[off] = x;
+                ints[off + 1] = y;
+            }
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_INT_VEC2, 2, 1);
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
@@ -342,7 +558,31 @@ public final class GlProgram {
     }
 
     public static void uniform3i(int location, int x, int y, int z) {
-        UniformLocation target = prepareWrite(location, GL20.GL_INT_VEC3, 3, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 3
+                && ((type == 0 && val.ints != null && val.ints.length >= 3 && val.floats.length >= 3)
+                || type == GL20.GL_INT_VEC3)) {
+            int off = target.offset;
+            float[] floats = val.floats;
+            floats[off] = x;
+            floats[off + 1] = y;
+            floats[off + 2] = z;
+            if (val.ints != null) {
+                int[] ints = val.ints;
+                ints[off] = x;
+                ints[off + 1] = y;
+                ints[off + 2] = z;
+            }
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_INT_VEC3, 3, 1);
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
@@ -357,7 +597,33 @@ public final class GlProgram {
     }
 
     public static void uniform4i(int location, int x, int y, int z, int w) {
-        UniformLocation target = prepareWrite(location, GL20.GL_INT_VEC4, 4, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 4
+                && ((type == 0 && val.ints != null && val.ints.length >= 4 && val.floats.length >= 4)
+                || type == GL20.GL_INT_VEC4)) {
+            int off = target.offset;
+            float[] floats = val.floats;
+            floats[off] = x;
+            floats[off + 1] = y;
+            floats[off + 2] = z;
+            floats[off + 3] = w;
+            if (val.ints != null) {
+                int[] ints = val.ints;
+                ints[off] = x;
+                ints[off + 1] = y;
+                ints[off + 2] = z;
+                ints[off + 3] = w;
+            }
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_INT_VEC4, 4, 1);
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
@@ -462,7 +728,7 @@ public final class GlProgram {
         int totalInts = target.writeCount(elementCount) * components;
         int base = value.position();
         if (target.type == GL20.GL_SAMPLER_2D) {
-            int maxUnits = GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            int maxUnits = TextureUnitLimits.COMBINED;
             for (int i = 0; i < totalInts; i++) {
                 int v = value.get(base + i);
                 if (v < 0 || v >= maxUnits) return;
@@ -486,7 +752,7 @@ public final class GlProgram {
         if (target == null) return;
         int totalInts = target.writeCount(elementCount) * components;
         if (target.type == GL20.GL_SAMPLER_2D) {
-            int maxUnits = GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            int maxUnits = TextureUnitLimits.COMBINED;
             for (int i = 0; i < totalInts; i++) {
                 int v = value[i];
                 if (v < 0 || v >= maxUnits) return;
@@ -508,7 +774,7 @@ public final class GlProgram {
         if (target == null) return;
         int totalInts = target.writeCount(count) * components;
         if (target.type == GL20.GL_SAMPLER_2D) {
-            int maxUnits = GlIntegerState.getInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            int maxUnits = TextureUnitLimits.COMBINED;
             for (int i = 0; i < totalInts; i++) {
                 int v = MemoryUtil.memGetInt(value + (long) i * Integer.BYTES);
                 if (v < 0 || v >= maxUnits) return;
@@ -553,7 +819,25 @@ public final class GlProgram {
     }
 
     public static void uniform4f(int location, float x, float y, float z, float w) {
-        UniformLocation target = prepareWrite(location, GL20.GL_FLOAT_VEC4, 4, 1);
+        Program programObj = currentProgram;
+        if (programObj == null || location <= 0) return;
+        UniformLocation[] table = uniformLocationTable;
+        UniformLocation target = (location < table.length) ? table[location] : UNIFORM_LOCATIONS.get(location);
+        if (target == null || target.owner != programObj) return;
+        UniformValue val = target.value;
+        int type = target.type;
+        if (val != null && target.components == 4
+                && ((type == 0 && val.ints == null && val.floats.length >= 4) || type == GL20.GL_FLOAT_VEC4)) {
+            int off = target.offset;
+            float[] floats = val.floats;
+            floats[off] = x;
+            floats[off + 1] = y;
+            floats[off + 2] = z;
+            floats[off + 3] = w;
+            val.markWrittenAndSync();
+            return;
+        }
+        target = prepareWrite(location, GL20.GL_FLOAT_VEC4, 4, 1);
         if (target != null) {
             target.value.floats[target.offset] = x;
             target.value.floats[target.offset + 1] = y;
@@ -676,7 +960,7 @@ public final class GlProgram {
     }
 
     public static float[] getFloatUniform(String name) {
-        Program programObj = PROGRAMS.get(currentProgramId);
+        Program programObj = currentProgram;
         if (programObj == null) {
             return null;
         }
@@ -690,7 +974,7 @@ public final class GlProgram {
     }
 
     public static int[] getIntUniform(String name) {
-        Program programObj = PROGRAMS.get(currentProgramId);
+        Program programObj = currentProgram;
         if (programObj == null) {
             return null;
         }
@@ -705,7 +989,7 @@ public final class GlProgram {
     }
 
     public static float[] getWrittenFloatUniform(String name) {
-        Program programObj = PROGRAMS.get(currentProgramId);
+        Program programObj = currentProgram;
         if (programObj == null || name == null) {
             return null;
         }
@@ -723,7 +1007,7 @@ public final class GlProgram {
     }
 
     public static int[] getWrittenIntUniform(String name) {
-        Program programObj = PROGRAMS.get(currentProgramId);
+        Program programObj = currentProgram;
         if (programObj == null || name == null) {
             return null;
         }
@@ -741,7 +1025,7 @@ public final class GlProgram {
     }
 
     public static MappedBuffer uniformBuffer(int program, String name) {
-        Program owner = PROGRAMS.get(program);
+        Program owner = getProgram(program);
         if (owner == null || !owner.linked || name == null) return null;
         UniformValue value = owner.uniformValues.get(name);
         if (value == null && owner.reflection != null) {
@@ -755,9 +1039,12 @@ public final class GlProgram {
 
     private static UniformLocation prepareWrite(int location, int type, int components, int count) {
         if (count <= 0 || count > Integer.MAX_VALUE / components) return null;
-        UniformLocation uniformLocation = UNIFORM_LOCATIONS.get(location);
-        Program programObj = PROGRAMS.get(currentProgramId);
-        if (uniformLocation == null || programObj == null || uniformLocation.owner != programObj) {
+        Program programObj = currentProgram;
+        if (programObj == null) {
+            return null;
+        }
+        UniformLocation uniformLocation = getUniformLocationEntry(location);
+        if (uniformLocation == null || uniformLocation.owner != programObj) {
             return null;
         }
 
@@ -770,14 +1057,18 @@ public final class GlProgram {
 
         int floatCount = components * count;
         int intCount = isIntegerUniformType(type) ? floatCount : 0;
-        String name = uniformLocation.name;
-        UniformValue value = programObj.uniformValues.get(name);
+        UniformValue value = uniformLocation.value;
         if (value == null || !hasCapacity(value, floatCount, intCount)) {
-            value = new UniformValue(new float[floatCount], intCount > 0 ? new int[intCount] : null);
-            programObj.uniformValues.put(name, value);
+            String name = uniformLocation.name;
+            value = programObj.uniformValues.get(name);
+            if (value == null || !hasCapacity(value, floatCount, intCount)) {
+                value = new UniformValue(new float[floatCount], intCount > 0 ? new int[intCount] : null);
+                programObj.uniformValues.put(name, value);
+                programObj.storageRevision++;
+            }
+            uniformLocation.value = value;
         }
 
-        uniformLocation.value = value;
         uniformLocation.components = components;
         return uniformLocation;
     }
@@ -798,7 +1089,7 @@ public final class GlProgram {
 
     private static UniformLocation ownedLocation(Program owner, String name) {
         Integer location = owner.uniformLocations.get(name);
-        return location != null ? UNIFORM_LOCATIONS.get(location.intValue()) : null;
+        return location != null ? getUniformLocationEntry(location.intValue()) : null;
     }
 
     private static void initializeReflectedUniforms(Program owner) {
@@ -816,7 +1107,7 @@ public final class GlProgram {
                 int location = nextUniformLocation++;
                 UniformLocation alias = new UniformLocation(owner, name, index * field.components(),
                         field.type(), field.size(), field.components(), value);
-                UNIFORM_LOCATIONS.put(location, alias);
+                putUniformLocation(location, alias);
                 if (index == 0) owner.uniformLocations.put(name, location);
                 if (field.size() > 1) owner.uniformLocations.put(name + "[" + index + "]", location);
             }
@@ -832,8 +1123,8 @@ public final class GlProgram {
     }
 
     private static UniformLocation readableUniform(int program, int location) {
-        Program owner = PROGRAMS.get(program);
-        UniformLocation entry = UNIFORM_LOCATIONS.get(location);
+        Program owner = (program == currentProgramId) ? currentProgram : getProgram(program);
+        UniformLocation entry = getUniformLocationEntry(location);
         if (owner == null || !owner.linked || entry == null || entry.owner != owner || entry.value == null) return null;
         return entry;
     }
@@ -900,10 +1191,11 @@ public final class GlProgram {
 
     private static void clearUniforms(Program program) {
         for (int location : program.uniformLocations.values()) {
-            UNIFORM_LOCATIONS.remove(location);
+            removeUniformLocation(location);
         }
         program.uniformLocations.clear();
         program.uniformValues.clear();
+        program.storageRevision++;
     }
 
     private static void releaseShader(int id, Shader shader) {
@@ -940,14 +1232,61 @@ public final class GlProgram {
         List<ActiveVariable> activeAttributes = List.of();
         LevititeProgramReflection reflection;
         long linkGeneration;
+        long stateToken;
+        int storageRevision;
         LinkedProgram linkedProgram;
         boolean linked;
+
+        Program(long stateToken) {
+            this.stateToken = stateToken;
+        }
+    }
+
+    public static final class UniformSlot {
+        private final UniformValue directValue;
+        private final UniformLocation aliasLocation;
+
+        private UniformSlot(UniformValue directValue, UniformLocation aliasLocation) {
+            this.directValue = directValue;
+            this.aliasLocation = aliasLocation;
+        }
+
+        public float[] writtenFloats() {
+            if (directValue != null) {
+                return directValue.written ? directValue.floats : null;
+            }
+            if (aliasLocation != null && aliasLocation.value != null && aliasLocation.value.written) {
+                return Arrays.copyOfRange(aliasLocation.value.floats, aliasLocation.offset,
+                        aliasLocation.offset + aliasLocation.components);
+            }
+            return null;
+        }
+
+        public int[] writtenInts() {
+            if (directValue != null) {
+                return directValue.written ? directValue.ints : null;
+            }
+            if (aliasLocation != null && aliasLocation.value != null && aliasLocation.value.written
+                    && aliasLocation.value.ints != null) {
+                return Arrays.copyOfRange(aliasLocation.value.ints, aliasLocation.offset,
+                        aliasLocation.offset + aliasLocation.components);
+            }
+            return null;
+        }
+
+        public long writeVersion() {
+            if (directValue != null) {
+                return directValue.writeVersion;
+            }
+            return aliasLocation != null && aliasLocation.value != null ? aliasLocation.value.writeVersion : -1L;
+        }
     }
 
     private static final class UniformValue {
         final float[] floats;
         final int[] ints;
         boolean written;
+        long writeVersion;
         private MappedBuffer mapped;
 
         UniformValue(float[] floats, int[] ints) {
@@ -969,7 +1308,10 @@ public final class GlProgram {
 
         void markWrittenAndSync() {
             this.written = true;
-            syncMapped();
+            this.writeVersion++;
+            if (mapped != null) {
+                syncMapped();
+            }
         }
 
         void syncMapped() {

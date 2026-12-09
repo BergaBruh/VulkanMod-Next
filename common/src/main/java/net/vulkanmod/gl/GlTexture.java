@@ -100,15 +100,22 @@ public class GlTexture {
     }
 
     public static void bindTexture(int id) {
+        GlTexture texture;
+        if (id == 0) {
+            texture = null;
+        } else if (id == boundTextureId && boundTexture != null && boundTexture.id == id && !boundTexture.deleted) {
+            texture = boundTexture;
+        } else {
+            texture = map.get(id);
+            if (id > 0 && texture == null) {
+                texture = getOrCreate(id);
+            }
+        }
         boundTextureId = id;
-        boundTexture = map.get(id);
-
-        if (id > 0 && boundTexture == null)
-            boundTexture = getOrCreate(id);
-
-        boundByUnit[activeTexture] = boundTexture;
+        boundTexture = texture;
+        boundByUnit[activeTexture] = texture;
         VTextureSelector.bindGlTexture(activeTexture, id,
-                boundTexture != null ? boundTexture.vulkanImage : null);
+                texture != null ? texture.vulkanImage : null);
     }
 
     public static void bindTextureUnit(int unit, int id) {
@@ -173,6 +180,7 @@ public class GlTexture {
     public static void activeTexture(int i) {
         int unit = i - GL30.GL_TEXTURE0;
         if (!TextureUnitLimits.isValid(unit)) return;
+        if (unit == activeTexture) return;
         activeTexture = unit;
         boundTexture = boundByUnit[unit];
         boundTextureId = boundTexture != null ? boundTexture.id : 0;

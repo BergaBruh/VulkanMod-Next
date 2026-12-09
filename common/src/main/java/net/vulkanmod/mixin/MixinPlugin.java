@@ -8,6 +8,8 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.service.IMixinService;
+import org.spongepowered.asm.service.MixinService;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,6 +17,12 @@ import java.util.List;
 import java.util.Set;
 
 public class MixinPlugin implements IMixinConfigPlugin {
+    private static final String STATE_HOLDER_MIXIN = "net.vulkanmod.mixin.optimization.StateHolderMixin";
+    private static final String SIMPLE_BAKED_MODEL_BUILDER_MIXIN = "net.vulkanmod.mixin.optimization.SimpleBakedModelBuilderMixin";
+    private static final String FERRITECORE_FASTMAP_CLASS = "malte0811.ferritecore.fastmap.FastMap";
+    private static final String FERRITECORE_FASTMAP_RESOURCE = "malte0811/ferritecore/fastmap/FastMap.class";
+    private static final String FERRITECORE_DEDUPLICATOR_CLASS = "malte0811.ferritecore.impl.Deduplicator";
+    private static final String FERRITECORE_DEDUPLICATOR_RESOURCE = "malte0811/ferritecore/impl/Deduplicator.class";
     private static final String SCGUNS_MIXIN = "net.vulkanmod.mixin.compatibility.scguns.GunRenderingHandlerMixin";
     private static final String SCGUNS_HANDLER = "top.ribs.scguns.client.handler.GunRenderingHandler";
     private static final String SCGUNS_DRAW = "(Lnet/minecraft/client/Minecraft;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V";
@@ -32,6 +40,13 @@ public class MixinPlugin implements IMixinConfigPlugin {
     private static final String ESSENTIAL_UI_3D_PLAYER = "gg.essential.gui.common.UI3DPlayer";
     private static final String CODECHICKEN_MIXIN_PACKAGE = "net.vulkanmod.mixin.compatibility.codechicken.";
     private static final String CODECHICKEN_UNIFORM_ENTRY = "codechicken.lib.render.shader.CCUniform$UniformEntry";
+    private static final String DH_MIXIN_PACKAGE = "net.vulkanmod.mixin.compatibility.dh.";
+    private static final String DH_LWJGL3_SERVICE_MIXIN = DH_MIXIN_PACKAGE + "DhLwjgl3ServiceMixin";
+    private static final String DH_LWJGL3_SERVICE = "com.seibel.distanthorizons.lwjgl.lwjgl3.LWJGL3Service";
+    private static final String DH_LWJGL3_SERVICE_RESOURCE = "com/seibel/distanthorizons/lwjgl/lwjgl3/LWJGL3Service.class";
+    private static final String DH_GL_STATE_MIXIN = DH_MIXIN_PACKAGE + "DhGlStateMixin";
+    private static final String DH_GL_STATE = "com.seibel.distanthorizons.common.render.openGl.glObject.GLState";
+    private static final String DH_GL_STATE_RESOURCE = "com/seibel/distanthorizons/common/render/openGl/glObject/GLState.class";
     private static final String SABLE_MIXIN_PACKAGE = "net.vulkanmod.mixin.compatibility.sable.";
     private static final Set<String> VEIL_CORE_MIXINS = Set.of(
             SABLE_MIXIN_PACKAGE + "VeilVertexAttribDivisorMixin",
@@ -51,6 +66,12 @@ public class MixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (STATE_HOLDER_MIXIN.equals(mixinClassName)) {
+            return !isFerriteCoreFastMapPresent();
+        }
+        if (SIMPLE_BAKED_MODEL_BUILDER_MIXIN.equals(mixinClassName)) {
+            return !isFerriteCoreDeduplicatorPresent();
+        }
         if (SCGUNS_MIXIN.equals(mixinClassName)) {
             return SCGUNS_HANDLER.equals(targetClassName) && supportsScgunsCooldownAbi();
         }
@@ -59,6 +80,19 @@ public class MixinPlugin implements IMixinConfigPlugin {
             return (CODECHICKEN_MIXIN_PACKAGE + "CCUniformEntryMixin").equals(mixinClassName)
                     && CODECHICKEN_UNIFORM_ENTRY.equals(targetClassName) && loader != null
                     && loader.getResource("codechicken/lib/render/shader/CCUniform$UniformEntry.class") != null;
+        }
+        if (mixinClassName.startsWith(DH_MIXIN_PACKAGE)) {
+            if (DH_LWJGL3_SERVICE_MIXIN.equals(mixinClassName)) {
+                return DH_LWJGL3_SERVICE.equals(targetClassName)
+                        && hasClassResource(DH_LWJGL3_SERVICE_RESOURCE, DH_LWJGL3_SERVICE,
+                        Thread.currentThread().getContextClassLoader(), MixinPlugin.class.getClassLoader());
+            }
+            if (DH_GL_STATE_MIXIN.equals(mixinClassName)) {
+                return DH_GL_STATE.equals(targetClassName)
+                        && hasClassResource(DH_GL_STATE_RESOURCE, DH_GL_STATE,
+                        Thread.currentThread().getContextClassLoader(), MixinPlugin.class.getClassLoader());
+            }
+            return false;
         }
         if (VEIL_CORE_MIXINS.contains(mixinClassName)) {
             return isVeilPresent();
@@ -163,6 +197,47 @@ public class MixinPlugin implements IMixinConfigPlugin {
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
         return loader != null && loader.getResource(
                 "foundry/veil/api/client/render/VeilRenderSystem.class") != null;
+    }
+
+    private static boolean isFerriteCoreFastMapPresent() {
+        return hasClassResource(FERRITECORE_FASTMAP_RESOURCE, FERRITECORE_FASTMAP_CLASS,
+                Thread.currentThread().getContextClassLoader(), MixinPlugin.class.getClassLoader());
+    }
+
+    private static boolean isFerriteCoreDeduplicatorPresent() {
+        return hasClassResource(FERRITECORE_DEDUPLICATOR_RESOURCE, FERRITECORE_DEDUPLICATOR_CLASS,
+                Thread.currentThread().getContextClassLoader(), MixinPlugin.class.getClassLoader());
+    }
+
+    public static boolean hasClassResource(String resourcePath, String className,
+                                           ClassLoader primary, ClassLoader fallback) {
+        if (primary != null && primary.getResource(resourcePath) != null) {
+            return true;
+        }
+        if (fallback != null && fallback != primary && fallback.getResource(resourcePath) != null) {
+            return true;
+        }
+        IMixinService service;
+        try {
+            service = MixinService.getService();
+        } catch (Throwable ignored) {
+            return false;
+        }
+        if (service == null) {
+            return false;
+        }
+        try (InputStream stream = service.getResourceAsStream(resourcePath)) {
+            if (stream != null) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return service.getBytecodeProvider() != null
+                    && service.getBytecodeProvider().getClassNode(className) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     @Override

@@ -1,38 +1,50 @@
 package net.vulkanmod.mixin.render.block;
 
 import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
-import net.vulkanmod.render.model.quad.QuadView;
+import net.vulkanmod.render.model.quad.BakedQuadDeduplicator;
+import net.vulkanmod.render.model.quad.DeduplicatableQuad;
 import net.vulkanmod.render.model.quad.ModelQuadFlags;
+import net.vulkanmod.render.model.quad.QuadView;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Mutable;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
-import net.vulkanmod.render.model.quad.BakedQuadDeduplicator;
-
 import static net.vulkanmod.render.model.quad.ModelQuad.VERTEX_SIZE;
 
 @Mixin(BakedQuad.class)
-public class BakedQuadM implements QuadView {
+public class BakedQuadM implements QuadView, DeduplicatableQuad {
 
-    @Shadow @Final protected int[] vertices;
+    @Shadow @Final @Mutable protected int[] vertices;
     @Shadow @Final protected Direction direction;
     @Shadow @Final protected int tintIndex;
-    private int flags;
+    @Unique private int flags;
 
-    @ModifyVariable(method = "<init>", at = @At("HEAD"), argsOnly = true, ordinal = 0)
-    private static int[] modifyVertices(int[] vertices) {
-        return BakedQuadDeduplicator.deduplicateVertices(vertices);
+    @Inject(method = "<init>+", at = @At("RETURN"), remap = false)
+    private void onInit(CallbackInfo ci) {
+        vulkanmod$updateFlags();
     }
 
-    @Inject(method = "<init>", at = @At("RETURN"))
-    private void onInit(int[] vertices, int tintIndex, Direction direction, TextureAtlasSprite textureAtlasSprite, boolean shade, CallbackInfo ci) {
-        this.flags = ModelQuadFlags.getQuadFlags(this.vertices, direction);
+    @Override
+    public void vulkanmod$deduplicateVertices() {
+        if (this.vertices != null) {
+            this.vertices = BakedQuadDeduplicator.deduplicateVertices(this.vertices);
+            vulkanmod$updateFlags();
+        }
+    }
+
+    @Unique
+    private void vulkanmod$updateFlags() {
+        if (this.vertices != null && this.direction != null && this.vertices.length >= 4 * VERTEX_SIZE) {
+            this.flags = ModelQuadFlags.getQuadFlags(this.vertices, this.direction);
+        } else {
+            this.flags = 0;
+        }
     }
 
     @Override

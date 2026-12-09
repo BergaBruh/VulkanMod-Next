@@ -13,6 +13,9 @@ public final class SpriteInterpolationBridge {
 
     public static boolean handleUploadInterpolatedFrame(SpriteContents owner, NativeImage[] activeFrame, int x, int y,
                                                         SpriteContents.Ticker ticker) {
+        if (!SpriteUtil.shouldUpload()) {
+            return true;
+        }
         var state = (SpriteTickerAccessor) ticker;
         SpriteContents.AnimatedTexture animation = state.vulkanmod$getAnimationInfo();
         var frames = animation.frames;

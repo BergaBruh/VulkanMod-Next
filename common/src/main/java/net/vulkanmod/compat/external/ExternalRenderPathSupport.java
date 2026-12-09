@@ -11,6 +11,9 @@ public final class ExternalRenderPathSupport {
     public static final String DIRECT_TO_MAIN_PROPERTY = "vulkanmod.compat.externalLod.directToMain";
 
     private static final Mode MODE = Mode.fromProperty(System.getProperty(MODE_PROPERTY));
+    private static final boolean DRAW_ENABLED = shouldDrawExternalLodBridge(MODE, System.getProperty(DRAW_PROPERTY));
+    private static final boolean DIRECT_TO_MAIN = shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(
+            MODE, System.getProperty(DRAW_PROPERTY), System.getProperty(DIRECT_TO_MAIN_PROPERTY));
 
     private ExternalRenderPathSupport() {
     }
@@ -24,7 +27,7 @@ public final class ExternalRenderPathSupport {
     }
 
     public static boolean shouldDrawExternalLodBridge() {
-        return shouldDrawExternalLodBridge(MODE, System.getProperty(DRAW_PROPERTY));
+        return DRAW_ENABLED;
     }
 
     static boolean shouldDrawExternalLodBridge(Mode mode, String drawProperty) {
@@ -32,8 +35,7 @@ public final class ExternalRenderPathSupport {
     }
 
     public static boolean shouldDrawExternalLodBridgeDirectlyToMainFramebuffer() {
-        return shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(
-                MODE, System.getProperty(DRAW_PROPERTY), System.getProperty(DIRECT_TO_MAIN_PROPERTY));
+        return DIRECT_TO_MAIN;
     }
 
     static boolean shouldDrawExternalLodBridgeDirectlyToMainFramebuffer(Mode mode, String drawProperty) {

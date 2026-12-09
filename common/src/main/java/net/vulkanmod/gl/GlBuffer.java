@@ -5,6 +5,8 @@ import net.vulkanmod.compat.external.ExternalTerrainRenderBridge;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.system.MemoryUtil;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -22,6 +24,11 @@ public class GlBuffer {
 
     private static final ByteBuffer EMPTY_DIRECT_BUFFER = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder());
 
+    private static final int FAST_CACHE_SIZE = 1 << 16;
+    private static final int FAST_CACHE_MASK = FAST_CACHE_SIZE - 1;
+    private static final GlBuffer[] FAST_CACHE = new GlBuffer[FAST_CACHE_SIZE];
+    private static final VarHandle CACHE_ELEMENT = MethodHandles.arrayElementVarHandle(GlBuffer[].class);
+
     private static final AtomicInteger ID_COUNTER = new AtomicInteger(1);
     private static final Int2ReferenceOpenHashMap<GlBuffer> map = new Int2ReferenceOpenHashMap<>();
 
@@ -31,7 +38,42 @@ public class GlBuffer {
     private static volatile GlBuffer copyReadBufferBound;
     private static volatile GlBuffer copyWriteBufferBound;
 
+    private static final VarHandle ARRAY_BUFFER_BOUND;
+    private static final VarHandle PIXEL_PACK_BUFFER_BOUND;
+    private static final VarHandle PIXEL_UNPACK_BUFFER_BOUND;
+    private static final VarHandle COPY_READ_BUFFER_BOUND;
+    private static final VarHandle COPY_WRITE_BUFFER_BOUND;
+
+    static {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            ARRAY_BUFFER_BOUND = lookup.findStaticVarHandle(GlBuffer.class, "arrayBufferBound", GlBuffer.class);
+            PIXEL_PACK_BUFFER_BOUND = lookup.findStaticVarHandle(GlBuffer.class, "pixelPackBufferBound", GlBuffer.class);
+            PIXEL_UNPACK_BUFFER_BOUND = lookup.findStaticVarHandle(GlBuffer.class, "pixelUnpackBufferBound", GlBuffer.class);
+            COPY_READ_BUFFER_BOUND = lookup.findStaticVarHandle(GlBuffer.class, "copyReadBufferBound", GlBuffer.class);
+            COPY_WRITE_BUFFER_BOUND = lookup.findStaticVarHandle(GlBuffer.class, "copyWriteBufferBound", GlBuffer.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private static final Int2ReferenceOpenHashMap<GlBuffer> otherTargetBindings = new Int2ReferenceOpenHashMap<>();
+
+    private static GlBuffer lookupFast(int id) {
+        GlBuffer cached = (GlBuffer) CACHE_ELEMENT.getAcquire(FAST_CACHE, id & FAST_CACHE_MASK);
+        return (cached != null && cached.id == id && !cached.removed) ? cached : null;
+    }
+
+    private static void putFast(GlBuffer buffer) {
+        CACHE_ELEMENT.setRelease(FAST_CACHE, buffer.id & FAST_CACHE_MASK, buffer);
+    }
+
+    private static void evictFast(GlBuffer buffer) {
+        int slot = buffer.id & FAST_CACHE_MASK;
+        if (FAST_CACHE[slot] == buffer) {
+            CACHE_ELEMENT.setRelease(FAST_CACHE, slot, null);
+        }
+    }
 
     public static int glGenBuffers() {
         synchronized (map) {
@@ -39,12 +81,148 @@ public class GlBuffer {
             while (id <= 0 || map.containsKey(id)) {
                 id = ID_COUNTER.getAndIncrement();
             }
-            map.put(id, new GlBuffer(id));
+            GlBuffer created = new GlBuffer(id);
+            map.put(id, created);
+            putFast(created);
             return id;
         }
     }
 
     public static void glBindBuffer(int target, int buffer) {
+        if (buffer <= 0) {
+            switch (target) {
+                case GL32.GL_ARRAY_BUFFER -> {
+                    if (arrayBufferBound != null) ARRAY_BUFFER_BOUND.setRelease(null);
+                    return;
+                }
+                case GL32.GL_ELEMENT_ARRAY_BUFFER -> {
+                    GlVertexArray.bindElementBuffer(null);
+                    return;
+                }
+                case GL32.GL_PIXEL_PACK_BUFFER -> {
+                    if (pixelPackBufferBound != null) PIXEL_PACK_BUFFER_BOUND.setRelease(null);
+                    return;
+                }
+                case GL32.GL_PIXEL_UNPACK_BUFFER -> {
+                    if (pixelUnpackBufferBound != null) PIXEL_UNPACK_BUFFER_BOUND.setRelease(null);
+                    return;
+                }
+                case GL32.GL_COPY_READ_BUFFER -> {
+                    if (copyReadBufferBound != null) COPY_READ_BUFFER_BOUND.setRelease(null);
+                    return;
+                }
+                case GL32.GL_COPY_WRITE_BUFFER -> {
+                    if (copyWriteBufferBound != null) COPY_WRITE_BUFFER_BOUND.setRelease(null);
+                    return;
+                }
+                default -> {
+                    synchronized (map) {
+                        otherTargetBindings.remove(target);
+                    }
+                    return;
+                }
+            }
+        }
+
+        switch (target) {
+            case GL32.GL_ARRAY_BUFFER -> {
+                GlBuffer current = arrayBufferBound;
+                if (current != null && current.id == buffer && !current.removed) {
+                    if (current.target != target) current.target = target;
+                    return;
+                }
+                GlBuffer cached = lookupFast(buffer);
+                if (cached != null) {
+                    if (cached.target != target) cached.target = target;
+                    arrayBufferBound = cached;
+                    if (!cached.removed) return;
+                    unbindRemovedTarget(target, cached);
+                    return;
+                }
+            }
+            case GL32.GL_ELEMENT_ARRAY_BUFFER -> {
+                GlBuffer current = GlVertexArray.elementBuffer();
+                if (current != null && current.id == buffer && !current.removed) {
+                    if (current.target != target) current.target = target;
+                    return;
+                }
+                GlBuffer cached = lookupFast(buffer);
+                if (cached != null) {
+                    if (cached.target != target) cached.target = target;
+                    GlVertexArray.bindElementBuffer(cached);
+                    if (!cached.removed) return;
+                    unbindRemovedTarget(target, cached);
+                    return;
+                }
+            }
+            case GL32.GL_PIXEL_PACK_BUFFER -> {
+                GlBuffer current = pixelPackBufferBound;
+                if (current != null && current.id == buffer && !current.removed) {
+                    if (current.target != target) current.target = target;
+                    return;
+                }
+                GlBuffer cached = lookupFast(buffer);
+                if (cached != null) {
+                    if (cached.target != target) cached.target = target;
+                    pixelPackBufferBound = cached;
+                    if (!cached.removed) return;
+                    unbindRemovedTarget(target, cached);
+                    return;
+                }
+            }
+            case GL32.GL_PIXEL_UNPACK_BUFFER -> {
+                GlBuffer current = pixelUnpackBufferBound;
+                if (current != null && current.id == buffer && !current.removed) {
+                    if (current.target != target) current.target = target;
+                    return;
+                }
+                GlBuffer cached = lookupFast(buffer);
+                if (cached != null) {
+                    if (cached.target != target) cached.target = target;
+                    pixelUnpackBufferBound = cached;
+                    if (!cached.removed) return;
+                    unbindRemovedTarget(target, cached);
+                    return;
+                }
+            }
+            case GL32.GL_COPY_READ_BUFFER -> {
+                GlBuffer current = copyReadBufferBound;
+                if (current != null && current.id == buffer && !current.removed) {
+                    if (current.target != target) current.target = target;
+                    return;
+                }
+                GlBuffer cached = lookupFast(buffer);
+                if (cached != null) {
+                    if (cached.target != target) cached.target = target;
+                    copyReadBufferBound = cached;
+                    if (!cached.removed) return;
+                    unbindRemovedTarget(target, cached);
+                    return;
+                }
+            }
+            case GL32.GL_COPY_WRITE_BUFFER -> {
+                GlBuffer current = copyWriteBufferBound;
+                if (current != null && current.id == buffer && !current.removed) {
+                    if (current.target != target) current.target = target;
+                    return;
+                }
+                GlBuffer cached = lookupFast(buffer);
+                if (cached != null) {
+                    if (cached.target != target) cached.target = target;
+                    copyWriteBufferBound = cached;
+                    if (!cached.removed) return;
+                    unbindRemovedTarget(target, cached);
+                    return;
+                }
+            }
+            default -> {
+            }
+        }
+
+        bindBufferSlow(target, buffer);
+    }
+
+    private static void bindBufferSlow(int target, int buffer) {
         GlBuffer glBuffer;
         synchronized (map) {
             glBuffer = map.get(buffer);
@@ -57,6 +235,7 @@ public class GlBuffer {
 
             if (glBuffer != null) {
                 glBuffer.target = target;
+                putFast(glBuffer);
             }
 
             switch (target) {
@@ -80,6 +259,29 @@ public class GlBuffer {
 
         if (target == GL32.GL_ELEMENT_ARRAY_BUFFER) {
             GlVertexArray.bindElementBuffer(glBuffer);
+            if (glBuffer != null && glBuffer.removed) {
+                unbindRemovedTarget(target, glBuffer);
+            }
+        }
+    }
+
+    private static void unbindRemovedTarget(int target, GlBuffer removedBuffer) {
+        if (target == GL32.GL_ELEMENT_ARRAY_BUFFER) {
+            if (GlVertexArray.elementBuffer() == removedBuffer) {
+                GlVertexArray.bindElementBuffer(null);
+            }
+            return;
+        }
+        synchronized (map) {
+            switch (target) {
+                case GL32.GL_ARRAY_BUFFER -> ARRAY_BUFFER_BOUND.compareAndSet(removedBuffer, null);
+                case GL32.GL_PIXEL_PACK_BUFFER -> PIXEL_PACK_BUFFER_BOUND.compareAndSet(removedBuffer, null);
+                case GL32.GL_PIXEL_UNPACK_BUFFER -> PIXEL_UNPACK_BUFFER_BOUND.compareAndSet(removedBuffer, null);
+                case GL32.GL_COPY_READ_BUFFER -> COPY_READ_BUFFER_BOUND.compareAndSet(removedBuffer, null);
+                case GL32.GL_COPY_WRITE_BUFFER -> COPY_WRITE_BUFFER_BOUND.compareAndSet(removedBuffer, null);
+                default -> {
+                }
+            }
         }
     }
 
@@ -185,8 +387,19 @@ public class GlBuffer {
         if (id == 0) {
             return true;
         }
+        if (id < 0) {
+            return false;
+        }
+        if (lookupFast(id) != null) {
+            return true;
+        }
         synchronized (map) {
-            return map.containsKey(id);
+            GlBuffer buffer = map.get(id);
+            if (buffer != null) {
+                putFast(buffer);
+                return true;
+            }
+            return false;
         }
     }
 
@@ -219,17 +432,22 @@ public class GlBuffer {
             if (buffer == null) {
                 return;
             }
-            if (arrayBufferBound == buffer) arrayBufferBound = null;
-            if (pixelPackBufferBound == buffer) pixelPackBufferBound = null;
-            if (pixelUnpackBufferBound == buffer) pixelUnpackBufferBound = null;
-            if (copyReadBufferBound == buffer) copyReadBufferBound = null;
-            if (copyWriteBufferBound == buffer) copyWriteBufferBound = null;
-            otherTargetBindings.values().removeIf(bound -> bound == buffer);
+            buffer.removed = true;
+            evictFast(buffer);
+            ARRAY_BUFFER_BOUND.compareAndSet(buffer, null);
+            PIXEL_PACK_BUFFER_BOUND.compareAndSet(buffer, null);
+            PIXEL_UNPACK_BUFFER_BOUND.compareAndSet(buffer, null);
+            COPY_READ_BUFFER_BOUND.compareAndSet(buffer, null);
+            COPY_WRITE_BUFFER_BOUND.compareAndSet(buffer, null);
+            if (!otherTargetBindings.isEmpty()) {
+                otherTargetBindings.values().removeIf(bound -> bound == buffer);
+            }
         }
 
         GlVertexArray.onBufferDeleted(buffer);
         synchronized (buffer) {
             buffer.deleted = true;
+            buffer.externalLodVertexUpload = null;
             buffer.freeData();
         }
         ExternalTerrainRenderBridge.onBufferDeleted(id);
@@ -248,8 +466,19 @@ public class GlBuffer {
     }
 
     public static GlBuffer getById(int id) {
+        if (id <= 0) {
+            return null;
+        }
+        GlBuffer cached = lookupFast(id);
+        if (cached != null) {
+            return cached;
+        }
         synchronized (map) {
-            return map.get(id);
+            GlBuffer buffer = map.get(id);
+            if (buffer != null) {
+                putFast(buffer);
+            }
+            return buffer;
         }
     }
 
@@ -570,11 +799,13 @@ public class GlBuffer {
         buffer.version++;
     }
 
-    int id;
+    final int id;
     volatile int target;
     volatile int size;
     volatile int version;
+    volatile boolean removed;
     private boolean deleted;
+    private volatile Object externalLodVertexUpload;
 
     ByteBuffer data;
 
@@ -620,6 +851,14 @@ public class GlBuffer {
 
     public int getVersion() {
         return version;
+    }
+
+    public Object getExternalLodVertexUpload() {
+        return externalLodVertexUpload;
+    }
+
+    public void setExternalLodVertexUpload(Object upload) {
+        this.externalLodVertexUpload = upload;
     }
 
     public synchronized ByteBuffer copyData() {

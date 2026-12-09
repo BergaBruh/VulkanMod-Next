@@ -148,6 +148,23 @@ public abstract class Pipeline {
     protected PushConstants pushConstants;
     private static final StorageBuffer[] NO_STORAGE_BUFFERS = {};
     protected List<StorageBinding> storageBindings = List.of();
+    private boolean usedInFrame;
+
+    public boolean markUsedInFrame() {
+        if (this.usedInFrame) {
+            return false;
+        }
+        this.usedInFrame = true;
+        return true;
+    }
+
+    public void clearUsedInFrame() {
+        this.usedInFrame = false;
+    }
+
+    public boolean isUsedInFrame() {
+        return this.usedInFrame;
+    }
 
     record StorageBinding(int binding, int stages) {
         static void validateBuffers(List<StorageBinding> bindings, StorageBuffer[] buffers) {
@@ -288,12 +305,23 @@ public abstract class Pipeline {
         return imageDescriptors;
     }
 
+    private StorageBuffer[] storageScratch;
+
+    private StorageBuffer[] storageScratch(int expected) {
+        StorageBuffer[] scratch = this.storageScratch;
+        if (scratch == null || scratch.length != expected) {
+            scratch = new StorageBuffer[expected];
+            this.storageScratch = scratch;
+        }
+        return scratch;
+    }
+
     public void bindDescriptorSets(VkCommandBuffer commandBuffer, int frame) {
-        bindDescriptorSets(commandBuffer, frame, null);
+        bindWithStorage(commandBuffer, Renderer.getDrawer().getUniformBuffer(), frame, NO_STORAGE_BUFFERS);
     }
 
     public void bindDescriptorSets(VkCommandBuffer commandBuffer, UniformBuffer uniformBuffer, int frame) {
-        bindDescriptorSets(commandBuffer, uniformBuffer, frame, null);
+        bindWithStorage(commandBuffer, uniformBuffer, frame, NO_STORAGE_BUFFERS);
     }
 
     public void bindDescriptorSets(VkCommandBuffer commandBuffer, int frame, StorageBuffer storageBuffer) {
@@ -302,8 +330,43 @@ public abstract class Pipeline {
 
     public void bindDescriptorSets(VkCommandBuffer commandBuffer, UniformBuffer uniformBuffer, int frame,
                                    StorageBuffer storageBuffer) {
-        bindWithStorage(commandBuffer, uniformBuffer, frame,
-                storageBuffer == null ? NO_STORAGE_BUFFERS : new StorageBuffer[]{storageBuffer});
+        if (storageBuffer == null) {
+            bindWithStorage(commandBuffer, uniformBuffer, frame, NO_STORAGE_BUFFERS);
+            return;
+        }
+        if (storageBindings.size() != 1) {
+            StorageBinding.validateBuffers(storageBindings, new StorageBuffer[]{storageBuffer});
+        }
+        StorageBuffer[] scratch = storageScratch(1);
+        scratch[0] = storageBuffer;
+        try {
+            bindWithStorage(commandBuffer, uniformBuffer, frame, scratch);
+        } finally {
+            scratch[0] = null;
+        }
+    }
+
+    public void bindDescriptorSets(VkCommandBuffer commandBuffer, int frame,
+                                   StorageBuffer first, StorageBuffer second, StorageBuffer third) {
+        bindDescriptorSets(commandBuffer, Renderer.getDrawer().getUniformBuffer(), frame, first, second, third);
+    }
+
+    public void bindDescriptorSets(VkCommandBuffer commandBuffer, UniformBuffer uniformBuffer, int frame,
+                                   StorageBuffer first, StorageBuffer second, StorageBuffer third) {
+        if (storageBindings.size() != 3) {
+            StorageBinding.validateBuffers(storageBindings, new StorageBuffer[]{first, second, third});
+        }
+        StorageBuffer[] scratch = storageScratch(3);
+        scratch[0] = first;
+        scratch[1] = second;
+        scratch[2] = third;
+        try {
+            bindWithStorage(commandBuffer, uniformBuffer, frame, scratch);
+        } finally {
+            scratch[0] = null;
+            scratch[1] = null;
+            scratch[2] = null;
+        }
     }
 
     /** Supply buffers in builder declaration order; keep them alive until the GPU finishes the draws. */
@@ -315,15 +378,28 @@ public abstract class Pipeline {
     public void bindDescriptorSets(VkCommandBuffer commandBuffer, UniformBuffer uniformBuffer, int frame,
                                    StorageBuffer first, StorageBuffer... remaining) {
         if (remaining == null) throw new IllegalArgumentException("Missing storage buffers");
-        StorageBuffer[] storageBuffers = new StorageBuffer[remaining.length + 1];
-        storageBuffers[0] = first;
-        System.arraycopy(remaining, 0, storageBuffers, 1, remaining.length);
-        bindWithStorage(commandBuffer, uniformBuffer, frame, storageBuffers);
+        int total = remaining.length + 1;
+        if (storageBindings.size() != total) {
+            StorageBuffer[] storageBuffers = new StorageBuffer[total];
+            storageBuffers[0] = first;
+            System.arraycopy(remaining, 0, storageBuffers, 1, remaining.length);
+            StorageBinding.validateBuffers(storageBindings, storageBuffers);
+        }
+        StorageBuffer[] scratch = storageScratch(total);
+        scratch[0] = first;
+        System.arraycopy(remaining, 0, scratch, 1, remaining.length);
+        try {
+            bindWithStorage(commandBuffer, uniformBuffer, frame, scratch);
+        } finally {
+            Arrays.fill(scratch, null);
+        }
     }
 
     private void bindWithStorage(VkCommandBuffer commandBuffer, UniformBuffer uniformBuffer, int frame,
                                  StorageBuffer[] storageBuffers) {
-        StorageBinding.validateBuffers(storageBindings, storageBuffers);
+        if (!storageBindings.isEmpty() || storageBuffers.length != 0) {
+            StorageBinding.validateBuffers(storageBindings, storageBuffers);
+        }
         this.descriptorSets[frame].bindSets(commandBuffer, uniformBuffer, storageBuffers, VK_PIPELINE_BIND_POINT_GRAPHICS);
     }
 
@@ -349,21 +425,46 @@ public abstract class Pipeline {
     protected static class DescriptorSets {
         private final Pipeline pipeline;
         private final DescriptorResources resources;
+        private final DescriptorSetCache cache;
+        private final UBO[] uboArray;
+        private final ImageDescriptor[] imageDescriptorArray;
+        private final int[] storageBindingNumbers;
+        private final int totalDescriptors;
+        private final int dynamicOffsetCount;
+        private final IntBuffer dynamicOffsets;
+        private final long dynamicOffsetsAddress;
+        private long setsAddress;
+
+        private final long[] pendingUBs;
+        private final long[] pendingImageViews;
+        private final long[] pendingImageSamplers;
+        private final int[] pendingImageLayouts;
+        private final long[] pendingStorageIds;
+        private final int[] pendingStorageSizes;
+
         private long currentSet;
         private int currentIdx = -1;
 
-        private final long[] boundUBs;
-        private final StorageBuffer[] boundStorageBuffers;
-        private final ImageDescriptor.State[] boundTextures;
-        private final IntBuffer dynamicOffsets;
-
         DescriptorSets(Pipeline pipeline) {
             this.pipeline = pipeline;
-            this.boundTextures = new ImageDescriptor.State[pipeline.imageDescriptors.size()];
-            this.boundUBs = new long[pipeline.buffers.size()];
-            this.boundStorageBuffers = new StorageBuffer[pipeline.storageBindings.size()];
+            int ubCount = pipeline.buffers.size();
+            int imgCount = pipeline.imageDescriptors.size();
+            int storageCount = pipeline.storageBindings.size();
+            this.uboArray = pipeline.buffers.toArray(new UBO[0]);
+            this.imageDescriptorArray = pipeline.imageDescriptors.toArray(new ImageDescriptor[0]);
+            this.storageBindingNumbers = new int[storageCount];
+            for (int i = 0; i < storageCount; i++) {
+                this.storageBindingNumbers[i] = pipeline.storageBindings.get(i).binding();
+            }
+            this.totalDescriptors = ubCount + imgCount + storageCount;
 
-            Arrays.setAll(boundTextures, i -> new ImageDescriptor.State(0, 0));
+            this.pendingUBs = ubCount > 0 ? new long[ubCount] : null;
+            this.pendingImageViews = imgCount > 0 ? new long[imgCount] : null;
+            this.pendingImageSamplers = imgCount > 0 ? new long[imgCount] : null;
+            this.pendingImageLayouts = imgCount > 0 ? new int[imgCount] : null;
+            this.pendingStorageIds = storageCount > 0 ? new long[storageCount] : null;
+            this.pendingStorageSizes = storageCount > 0 ? new int[storageCount] : null;
+
             this.resources = DescriptorResources.create(new DescriptorResources.Backend() {
                 public IntBuffer allocateOffsets(int count) { return MemoryUtil.memAllocInt(count); }
                 public void freeOffsets(IntBuffer offsets) { MemoryUtil.memFree(offsets); }
@@ -377,143 +478,165 @@ public abstract class Pipeline {
                 public void retirePool(long pool) {
                     MemoryManager.getInstance().addFrameOp(() -> vkDestroyDescriptorPool(DEVICE, pool, null));
                 }
-            }, 10, pipeline.buffers.size());
+            }, 10, ubCount);
             this.dynamicOffsets = this.resources.offsets();
+            this.dynamicOffsetCount = ubCount;
+            this.dynamicOffsetsAddress = ubCount > 0 ? MemoryUtil.memAddress(this.dynamicOffsets) : 0L;
+            this.setsAddress = MemoryUtil.memAddress(this.resources.sets());
+            this.cache = new DescriptorSetCache(this.resources.capacity(), ubCount, imgCount, storageCount);
         }
 
         protected void bindSets(VkCommandBuffer commandBuffer, UniformBuffer uniformBuffer, StorageBuffer[] storageBuffers,
                                 int bindPoint) {
-            try (MemoryStack stack = stackPush()) {
+            this.updateUniforms(uniformBuffer);
+            this.updateDescriptorSet(uniformBuffer, storageBuffers);
 
-                this.updateUniforms(uniformBuffer);
-                this.updateDescriptorSet(stack, uniformBuffer, storageBuffers);
-
-                vkCmdBindDescriptorSets(commandBuffer, bindPoint, pipeline.pipelineLayout,
-                        0, stack.longs(currentSet), dynamicOffsets);
-            }
+            nvkCmdBindDescriptorSets(commandBuffer, bindPoint, pipeline.pipelineLayout,
+                    0, 1, this.setsAddress + ((long) this.currentIdx << 3),
+                    this.dynamicOffsetCount, this.dynamicOffsetsAddress);
         }
 
         private void updateUniforms(UniformBuffer globalUB) {
             UniformUploadBatch.update(pipeline.buffers, globalUB, this.dynamicOffsets, UniformBuffer.getAlignment());
         }
 
-        private boolean needsUpdate(UniformBuffer uniformBuffer, StorageBuffer[] storageBuffers) {
-            if (currentIdx == -1) return true;
-            for (int i = 0; i < storageBuffers.length; i++) {
-                if (boundStorageBuffers[i] != storageBuffers[i]) return true;
-            }
-
-            for (int j = 0; j < pipeline.imageDescriptors.size(); ++j) {
-                ImageDescriptor imageDescriptor = pipeline.imageDescriptors.get(j);
-                VulkanImage image = imageDescriptor.getImage();
-                long view = imageDescriptor.getImageView(image);
-                long sampler = imageDescriptor.getSampler(image);
-
-                if (imageDescriptor.isReadOnlyLayout)
-                    image.readOnlyLayout();
-
-                if (!this.boundTextures[j].isCurrentState(view, sampler)) {
-                    return true;
-                }
-            }
-
-            for (int j = 0; j < pipeline.buffers.size(); ++j) {
-                UBO ubo = pipeline.buffers.get(j);
-                UniformBuffer uniformBufferI = ubo.getUniformBuffer();
-
-                if (uniformBufferI == null)
-                    uniformBufferI = uniformBuffer;
-
-                if (this.boundUBs[j] != uniformBufferI.getId()) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void updateDescriptorSet(MemoryStack stack, UniformBuffer uniformBuffer, StorageBuffer[] storageBuffers) {
-
-            if (!needsUpdate(uniformBuffer, storageBuffers))
-                return;
-
-            int nextIndex = Math.addExact(this.currentIdx, 1);
-            if (nextIndex >= this.resources.capacity()) {
-                this.resources.grow(Math.multiplyExact(this.resources.capacity(), 2));
-                nextIndex = 0;
-            }
-            this.currentIdx = nextIndex;
-            this.currentSet = this.resources.sets().get(nextIndex);
-
-            VkWriteDescriptorSet.Buffer descriptorWrites = VkWriteDescriptorSet.calloc(pipeline.descriptorCount(), stack);
-            VkDescriptorBufferInfo.Buffer[] bufferInfos = new VkDescriptorBufferInfo.Buffer[pipeline.buffers.size()];
-
-            int i = 0;
-            for (UBO ubo : pipeline.buffers) {
-                UniformBuffer ub = ubo.getUniformBuffer();
-                if (ub == null)
+        private void resolvePending(UniformBuffer uniformBuffer, StorageBuffer[] storageBuffers) {
+            UBO[] ubos = this.uboArray;
+            for (int i = 0; i < ubos.length; i++) {
+                UniformBuffer ub = ubos[i].getUniformBuffer();
+                if (ub == null) {
                     ub = uniformBuffer;
-                boundUBs[i] = ub.getId();
-
-                bufferInfos[i] = VkDescriptorBufferInfo.calloc(1, stack);
-                bufferInfos[i].buffer(boundUBs[i]);
-                bufferInfos[i].range(ubo.getSize());
-
-                VkWriteDescriptorSet uboDescriptorWrite = descriptorWrites.get(i);
-                uboDescriptorWrite.sType$Default();
-                uboDescriptorWrite.dstBinding(ubo.getBinding());
-                uboDescriptorWrite.dstArrayElement(0);
-                uboDescriptorWrite.descriptorType(ubo.getType());
-                uboDescriptorWrite.descriptorCount(1);
-                uboDescriptorWrite.pBufferInfo(bufferInfos[i]);
-                uboDescriptorWrite.dstSet(currentSet);
-
-                ++i;
+                }
+                this.pendingUBs[i] = ub.getId();
             }
 
-            VkDescriptorImageInfo.Buffer[] imageInfo = new VkDescriptorImageInfo.Buffer[pipeline.imageDescriptors.size()];
-
-            for (int j = 0; j < pipeline.imageDescriptors.size(); ++j) {
-                ImageDescriptor imageDescriptor = pipeline.imageDescriptors.get(j);
+            ImageDescriptor[] imgs = this.imageDescriptorArray;
+            for (int j = 0; j < imgs.length; j++) {
+                ImageDescriptor imageDescriptor = imgs[j];
                 VulkanImage image = imageDescriptor.getImage();
-                long view = imageDescriptor.getImageView(image);
-                long sampler = imageDescriptor.getSampler(image);
-                int layout = imageDescriptor.getLayout();
-
-                if (imageDescriptor.isReadOnlyLayout)
+                if (imageDescriptor.isReadOnlyLayout
+                        && image.getCurrentLayout() != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                     image.readOnlyLayout();
-
-                imageInfo[j] = VkDescriptorImageInfo.calloc(1, stack);
-                imageInfo[j].imageLayout(layout);
-                imageInfo[j].imageView(view);
-
-                if (imageDescriptor.useSampler)
-                    imageInfo[j].sampler(sampler);
-
-                VkWriteDescriptorSet samplerDescriptorWrite = descriptorWrites.get(i);
-                samplerDescriptorWrite.sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-                samplerDescriptorWrite.dstBinding(imageDescriptor.getBinding());
-                samplerDescriptorWrite.dstArrayElement(0);
-                samplerDescriptorWrite.descriptorType(imageDescriptor.getType());
-                samplerDescriptorWrite.descriptorCount(1);
-                samplerDescriptorWrite.pImageInfo(imageInfo[j]);
-                samplerDescriptorWrite.dstSet(currentSet);
-
-                this.boundTextures[j].set(view, sampler);
-                ++i;
+                }
+                this.pendingImageViews[j] = imageDescriptor.getImageView(image);
+                this.pendingImageSamplers[j] = imageDescriptor.getSampler(image);
+                this.pendingImageLayouts[j] = imageDescriptor.getLayout();
             }
 
             for (int j = 0; j < storageBuffers.length; j++) {
                 StorageBuffer storageBuffer = storageBuffers[j];
-                VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack)
-                        .buffer(storageBuffer.getId()).range(storageBuffer.getBufferSize());
-                descriptorWrites.get(i++).sType$Default().dstSet(currentSet)
-                        .dstBinding(pipeline.storageBindings.get(j).binding())
-                        .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(info);
+                this.pendingStorageIds[j] = storageBuffer.getId();
+                this.pendingStorageSizes[j] = storageBuffer.getBufferSize();
+            }
+        }
+
+        private void updateDescriptorSet(UniformBuffer uniformBuffer, StorageBuffer[] storageBuffers) {
+            if (this.cache.syncEpoch(Renderer.getDescriptorEpoch())) {
+                this.currentIdx = -1;
+            }
+            resolvePending(uniformBuffer, storageBuffers);
+
+            if (this.cache.matchesCurrent(this.pendingUBs, this.pendingImageViews, this.pendingImageSamplers,
+                    this.pendingImageLayouts, this.pendingStorageIds, this.pendingStorageSizes)) {
+                return;
             }
 
-            vkUpdateDescriptorSets(DEVICE, descriptorWrites, null);
-            System.arraycopy(storageBuffers, 0, boundStorageBuffers, 0, storageBuffers.length);
+            int reusable = this.cache.findReusable(this.pendingUBs, this.pendingImageViews, this.pendingImageSamplers,
+                    this.pendingImageLayouts, this.pendingStorageIds, this.pendingStorageSizes);
+            if (reusable >= 0) {
+                this.currentIdx = reusable;
+                this.currentSet = this.resources.sets().get(reusable);
+                return;
+            }
+
+            if (this.cache.needsGrow()) {
+                int newCapacity = Math.multiplyExact(this.resources.capacity(), 2);
+                this.resources.grow(newCapacity);
+                this.setsAddress = MemoryUtil.memAddress(this.resources.sets());
+                this.cache.onPoolGrown(newCapacity);
+            }
+
+            int nextIndex = this.cache.peekNextIndex();
+            long targetSet = this.resources.sets().get(nextIndex);
+
+            if (this.totalDescriptors > 0) {
+                writeDescriptorSet(targetSet);
+            }
+
+            this.cache.recordNew(this.pendingUBs, this.pendingImageViews, this.pendingImageSamplers,
+                    this.pendingImageLayouts, this.pendingStorageIds, this.pendingStorageSizes);
+            this.currentIdx = nextIndex;
+            this.currentSet = targetSet;
+        }
+
+        private void writeDescriptorSet(long targetSet) {
+            UBO[] ubos = this.uboArray;
+            ImageDescriptor[] imgs = this.imageDescriptorArray;
+            int[] storageBindings = this.storageBindingNumbers;
+            int totalBuffers = ubos.length + storageBindings.length;
+
+            try (MemoryStack stack = stackPush()) {
+                long writesAddr = stack.ncalloc(VkWriteDescriptorSet.ALIGNOF, this.totalDescriptors, VkWriteDescriptorSet.SIZEOF);
+                long bufInfosAddr = totalBuffers > 0
+                        ? stack.ncalloc(VkDescriptorBufferInfo.ALIGNOF, totalBuffers, VkDescriptorBufferInfo.SIZEOF) : 0L;
+                long imgInfosAddr = imgs.length > 0
+                        ? stack.ncalloc(VkDescriptorImageInfo.ALIGNOF, imgs.length, VkDescriptorImageInfo.SIZEOF) : 0L;
+
+                long writePtr = writesAddr;
+                long bufInfoPtr = bufInfosAddr;
+                for (int i = 0; i < ubos.length; i++) {
+                    UBO ubo = ubos[i];
+                    VkDescriptorBufferInfo.nbuffer(bufInfoPtr, this.pendingUBs[i]);
+                    VkDescriptorBufferInfo.nrange(bufInfoPtr, ubo.getSize());
+
+                    VkWriteDescriptorSet.nsType(writePtr, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    VkWriteDescriptorSet.ndstSet(writePtr, targetSet);
+                    VkWriteDescriptorSet.ndstBinding(writePtr, ubo.getBinding());
+                    VkWriteDescriptorSet.ndescriptorCount(writePtr, 1);
+                    VkWriteDescriptorSet.ndescriptorType(writePtr, ubo.getType());
+                    MemoryUtil.memPutAddress(writePtr + VkWriteDescriptorSet.PBUFFERINFO, bufInfoPtr);
+
+                    writePtr += VkWriteDescriptorSet.SIZEOF;
+                    bufInfoPtr += VkDescriptorBufferInfo.SIZEOF;
+                }
+
+                long imgInfoPtr = imgInfosAddr;
+                for (int j = 0; j < imgs.length; j++) {
+                    ImageDescriptor imageDescriptor = imgs[j];
+                    VkDescriptorImageInfo.nimageLayout(imgInfoPtr, this.pendingImageLayouts[j]);
+                    VkDescriptorImageInfo.nimageView(imgInfoPtr, this.pendingImageViews[j]);
+                    if (imageDescriptor.useSampler) {
+                        VkDescriptorImageInfo.nsampler(imgInfoPtr, this.pendingImageSamplers[j]);
+                    }
+
+                    VkWriteDescriptorSet.nsType(writePtr, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    VkWriteDescriptorSet.ndstSet(writePtr, targetSet);
+                    VkWriteDescriptorSet.ndstBinding(writePtr, imageDescriptor.getBinding());
+                    VkWriteDescriptorSet.ndescriptorCount(writePtr, 1);
+                    VkWriteDescriptorSet.ndescriptorType(writePtr, imageDescriptor.getType());
+                    MemoryUtil.memPutAddress(writePtr + VkWriteDescriptorSet.PIMAGEINFO, imgInfoPtr);
+
+                    writePtr += VkWriteDescriptorSet.SIZEOF;
+                    imgInfoPtr += VkDescriptorImageInfo.SIZEOF;
+                }
+
+                for (int j = 0; j < storageBindings.length; j++) {
+                    VkDescriptorBufferInfo.nbuffer(bufInfoPtr, this.pendingStorageIds[j]);
+                    VkDescriptorBufferInfo.nrange(bufInfoPtr, this.pendingStorageSizes[j]);
+
+                    VkWriteDescriptorSet.nsType(writePtr, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    VkWriteDescriptorSet.ndstSet(writePtr, targetSet);
+                    VkWriteDescriptorSet.ndstBinding(writePtr, storageBindings[j]);
+                    VkWriteDescriptorSet.ndescriptorCount(writePtr, 1);
+                    VkWriteDescriptorSet.ndescriptorType(writePtr, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+                    MemoryUtil.memPutAddress(writePtr + VkWriteDescriptorSet.PBUFFERINFO, bufInfoPtr);
+
+                    writePtr += VkWriteDescriptorSet.SIZEOF;
+                    bufInfoPtr += VkDescriptorBufferInfo.SIZEOF;
+                }
+
+                nvkUpdateDescriptorSets(DEVICE, this.totalDescriptors, writesAddr, 0, 0L);
+            }
         }
 
         private void allocateDescriptorSets(long pool, int capacity, LongBuffer storage) {
@@ -571,7 +694,7 @@ public abstract class Pipeline {
 
         public void resetIdx() {
             this.currentIdx = -1;
-            Arrays.fill(this.boundStorageBuffers, null);
+            this.cache.resetFrame();
         }
 
         private void cleanUp() {

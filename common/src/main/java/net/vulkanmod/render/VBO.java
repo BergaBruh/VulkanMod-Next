@@ -25,6 +25,7 @@ import net.vulkanmod.vulkan.shader.GraphicsPipeline;
 import net.vulkanmod.vulkan.shader.CustomUniformMatrices;
 import net.vulkanmod.vulkan.shader.Pipeline;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
+import net.vulkanmod.vulkan.util.VUtil;
 import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryUtil;
 
@@ -59,8 +60,10 @@ public class VBO {
     private boolean uploadedCustomIndices;
     private boolean nativeCountSelected;
     private int nativeIndexCount;
+    private static final long LONG_ARRAY_BASE_OFFSET = VUtil.UNSAFE.arrayBaseOffset(long[].class);
+
     private final PreparedDraw prepared = new PreparedDraw();
-    private final float[] savedMatrices = new float[48];
+    private final long[] savedMatrices = new long[24];
     private final Matrix4f savedModelViewUniform = new Matrix4f();
     private final Matrix4f savedProjectionUniform = new Matrix4f();
     private boolean savedModelView, savedProjection, drawing;
@@ -338,14 +341,14 @@ public class VBO {
     public void drawWithShader(Matrix4f MV, Matrix4f P, ShaderInstance shader) {
         if (!hasGeometry() || shader == null) return;
         RenderSystem.assertOnRenderThread();
-        if (!shader.getVertexFormat().equals(this.format) && net.vulkanmod.compat.RuntimeOptions.diagnosticsEnabled()) {
+        if (net.vulkanmod.compat.RuntimeOptions.diagnosticsEnabled() && !shader.getVertexFormat().equals(this.format)) {
             net.vulkanmod.Initializer.LOGGER.warn("Vertex format mismatch for shader {}", shader.getName());
         }
-        saveMatrices(shader);
+        boolean programOwned = VeilShaderProgramAccess.isWrapper(shader);
+        saveMatrices(shader, programOwned);
         Throwable failure = null;
         boolean retainNamedMatrices = false;
         try {
-            boolean programOwned = VeilShaderProgramAccess.isWrapper(shader);
             GraphicsPipeline pipeline;
             if (programOwned) {
                 pipeline = VeilProgramDraws.prepare(shader, this.format, true, MV, P);
@@ -356,7 +359,8 @@ public class VBO {
             }
             if (pipeline == null) return;
             validateGeometry(pipeline);
-            VRenderSystem.applyMVP(MV, P);
+            VRenderSystem.applyModelViewMatrix(MV);
+            VRenderSystem.applyProjectionMatrix(P);
             VRenderSystem.setPrimitiveTopology(this.mode);
             Renderer renderer = Renderer.getInstance();
             renderer.bindGraphicsPipeline(pipeline);
@@ -377,11 +381,12 @@ public class VBO {
     public void drawWithShader(Matrix4f MV, Matrix4f P, GraphicsPipeline pipeline) {
         if (!hasGeometry() || pipeline == null) return;
         RenderSystem.assertOnRenderThread();
-        saveMatrices(null);
+        saveMatrices(null, false);
         Throwable failure = null;
         try {
             validateGeometry(pipeline);
-            VRenderSystem.applyMVP(MV, P);
+            VRenderSystem.applyModelViewMatrix(MV);
+            VRenderSystem.applyProjectionMatrix(P);
             VRenderSystem.setPrimitiveTopology(this.mode);
             Renderer renderer = Renderer.getInstance();
             renderer.bindGraphicsPipeline(pipeline);
@@ -414,18 +419,16 @@ public class VBO {
                 && (this.transientGeometry ? this.vertexCount > 0 : this.indexCount > 0);
     }
 
-    private void saveMatrices(ShaderInstance shader) {
+    private void saveMatrices(ShaderInstance shader, boolean programOwned) {
         if (this.drawing) throw new IllegalStateException("Vertex buffer draw is already in progress");
-        for (int i = 0; i < 16; i++) {
-            this.savedMatrices[i] = VRenderSystem.getModelViewMatrix().getFloat(i * 4);
-            this.savedMatrices[16 + i] = VRenderSystem.getProjectionMatrix().getFloat(i * 4);
-            this.savedMatrices[32 + i] = VRenderSystem.MVP.getFloat(i * 4);
-        }
+        VUtil.UNSAFE.copyMemory(null, VRenderSystem.modelViewMatrix.ptr, this.savedMatrices, LONG_ARRAY_BASE_OFFSET, 64L);
+        VUtil.UNSAFE.copyMemory(null, VRenderSystem.projectionMatrix.ptr, this.savedMatrices, LONG_ARRAY_BASE_OFFSET + 64L, 64L);
+        VUtil.UNSAFE.copyMemory(null, VRenderSystem.MVP.ptr, this.savedMatrices, LONG_ARRAY_BASE_OFFSET + 128L, 64L);
         this.savedModelView = shader != null && shader.MODEL_VIEW_MATRIX != null;
         this.savedProjection = shader != null && shader.PROJECTION_MATRIX != null;
         this.savedMatrixProgram = 0;
         this.savedMatrixGeneration = 0;
-        if ((this.savedModelView || this.savedProjection) && VeilShaderProgramAccess.isWrapper(shader)) {
+        if ((this.savedModelView || this.savedProjection) && programOwned) {
             int owner = VeilShaderProgramAccess.programId(shader);
             var linked = GlProgram.linkedProgram(owner);
             if (owner <= 0 || linked == null) throw new IllegalStateException("Veil matrix snapshot requires a linked program owner");
@@ -442,12 +445,9 @@ public class VBO {
 
     private void restoreMatrices(ShaderInstance shader, Throwable primary) {
         try {
-
-            for (int i = 0; i < 16; i++) {
-                VRenderSystem.getModelViewMatrix().putFloat(i * 4, this.savedMatrices[i]);
-                VRenderSystem.getProjectionMatrix().putFloat(i * 4, this.savedMatrices[16 + i]);
-                VRenderSystem.MVP.putFloat(i * 4, this.savedMatrices[32 + i]);
-            }
+            VUtil.UNSAFE.copyMemory(this.savedMatrices, LONG_ARRAY_BASE_OFFSET, null, VRenderSystem.modelViewMatrix.ptr, 64L);
+            VUtil.UNSAFE.copyMemory(this.savedMatrices, LONG_ARRAY_BASE_OFFSET + 64L, null, VRenderSystem.projectionMatrix.ptr, 64L);
+            VUtil.UNSAFE.copyMemory(this.savedMatrices, LONG_ARRAY_BASE_OFFSET + 128L, null, VRenderSystem.MVP.ptr, 64L);
             boolean programOwned = shader != null && this.savedMatrixProgram > 0;
             int previousProgram = GlProgram.currentProgramId();
             if (programOwned) {

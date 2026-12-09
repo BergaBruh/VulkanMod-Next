@@ -43,12 +43,13 @@ public abstract class ImageUtil {
             region.bufferOffset(bufferOffset);
             region.bufferRowLength(bufferRowLenght);
             region.bufferImageHeight(bufferImageHeight);
-            region.imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT);
-            region.imageSubresource().mipLevel(mipLevel);
-            region.imageSubresource().baseArrayLayer(0);
-            region.imageSubresource().layerCount(1);
+            region.imageSubresource()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(mipLevel)
+                    .baseArrayLayer(0)
+                    .layerCount(1);
             region.imageOffset().set(xOffset, yOffset, 0);
-            region.imageExtent(VkExtent3D.calloc(stack).set(width, height, 1));
+            region.imageExtent().set(width, height, 1);
 
             vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
         }
@@ -337,6 +338,7 @@ public abstract class ImageUtil {
         }
 
         try (MemoryStack stack = stackPush()) {
+            destination.invalidateUploadCache();
             int sourceLayout = source.getCurrentLayout();
             int destinationLayout = destination.getCurrentLayout();
             boolean aliased = source.getId() == destination.getId();
@@ -608,6 +610,7 @@ public abstract class ImageUtil {
     }
 
     public static void generateMipmaps(VulkanImage image) {
+        image.invalidateUploadCache();
         try (MemoryStack stack = stackPush()) {
 
             CommandPool.CommandBuffer commandBuffer = DeviceManager.getGraphicsQueue().beginCommands();
